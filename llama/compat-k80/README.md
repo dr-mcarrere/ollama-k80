@@ -1,7 +1,7 @@
 # llama/compat-k80 — fork-owned K80 patch series
 
 Ordered `*.patch` set restoring Tesla K80 (compute 3.7) support on top of the
-pinned llama.cpp (`LLAMA_CPP_VERSION`, currently `b12177`). Applied by
+pinned llama.cpp (`LLAMA_CPP_VERSION`, currently `b12973`). Applied by
 `llama/compat-k80/compat-k80.cmake` **after** upstream's `llama/compat/`
 patches via the FetchContent `PATCH_COMMAND` chain in `llama/server`.
 
@@ -123,6 +123,27 @@ b12177's new NCCL allreduce path, ON by default, needs NCCL ≥ 2.17 and breaks
 on hosts with an older distro NCCL). 1004 re-audited without rebuild: b12177
 adds no new x86 CPU variants (the set still ends at sapphirerapids, guards
 intact).
+
+Re-audit 2026-12-05 against **b12973** (v0.40.21 sync): the full chain
+`llama/compat/001 (v0.40.21 version) + 1000..1007` applies **cleanly, no
+rebase** — verified cumulatively (`git apply --check` then applied, strict
+pre-image match) in the scratch tree
+`/home/mcarrere/scratch-llama-b12973/llama.cpp`. `b12969..b12973` is 4 commits
+(hexagon conv2d_dw split, vulkan pool1d, rpc alloc_size, ui) touching neither
+`ggml-cuda/` nor the model loader, so the b12969 re-bases of 1001/1003/1006/1007
+hold. Upstream 001 was re-based to b12973 and now **also hooks
+`tools/mtmd/mtmd-model.cpp`** (renamed from `clip.cpp` at b12257) — active in
+this sync, qwen4 vision in scope. In-window pre-Volta audit (551 commits,
+b12177..b12973): GDN gains a `replay` template variant that stays pure FP32
+SIMT and is selected at cc 370 (MMA path requires Ampere+ and an arch
+whitelist) — the qwen4 linear-attention path is re-confirmed safe; FA with
+indexed bias (QSA) never dispatches to the MMA kernel (1003's guard path),
+its new VEC variant is plain SIMT gather+add; no sm_37 deprecation or removed
+pre-Volta fallback anywhere in the window; new `.cu` files are arch-safe
+(`fp8` is an empty TU below CUDA 11.8, `mmq-few`'s cp.async/NVFP4 sections are
+self-gated at `__CUDA_ARCH__ >= 800` / `CUDART >= 11080` — 1007 carries the
+EDG fix). 1007 compile-verified under nvcc 11.4.3 (`kilo-compilecheck:cuda11.4`,
+`-std=c++17`) for both `sm_37` and `sm_80`.
 
 Audit of every cuBLAS call site against pre-Volta (cc 3.7): `mul_mat_cublas`
 covered by 1000 + 1005; `conv2d`/`conv3d` never take the cuBLAS path on K80

@@ -1,6 +1,6 @@
 # Ollama37 Builder Image
 # This image provides the complete build environment for compiling Ollama with Tesla K80 (compute 3.7) support
-# Includes: CUDA 11.4, GCC 10, CMake 4, Go 1.26.10
+# Includes: CUDA 11.4, GCC 10, CMake 4, Go 1.26.11
 
 FROM rockylinux/rockylinux:8
 
@@ -53,10 +53,10 @@ RUN dnf -y install openssl-devel\
     && make -j $(nproc)\
     && make install
 
-# Install go 1.26.10
+# Install go 1.26.11
 RUN cd /usr/local\
-    && wget https://go.dev/dl/go1.26.10.linux-amd64.tar.gz\
-    && tar xvf go1.26.10.linux-amd64.tar.gz
+    && wget https://go.dev/dl/go1.26.11.linux-amd64.tar.gz\
+    && tar xvf go1.26.11.linux-amd64.tar.gz
 
 # FetchContent / hermetic build policy:
 # llama/server/CMakeLists.txt fetches llama.cpp via FetchContent at configure
