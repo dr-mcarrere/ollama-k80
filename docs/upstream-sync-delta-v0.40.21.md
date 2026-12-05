@@ -170,6 +170,49 @@ post-merge, not textually resolved):
 - `qwen2.5:0.5b` (`runner: ggml`) is served by the same llama-server at
   b12973 — no regression risk; it is the smoke gate (G3).
 
-## 6. Findings post-merge
+## 6. Findings post-merge (2026-12-05)
 
-(Appended after the Phase 2 merge and Phase 3 Go gate.)
+- **Merge surface as forecast.** The six structurally sensitive files
+  (`server/sched.go`, `server/routes.go`, `llm/llama_server.go`,
+  `llm/llama_server_test.go`, `llama/server/CMakePresets.json`,
+  `llama/server/CMakeLists.txt`) all auto-merged with zero textual overlap;
+  the post-merge diff on fork files is 403 insertions / 60 deletions, entirely
+  upstream content. `server/sched.go` merged byte-identical to upstream plus
+  the 18-line fork `serverMetrics` overlay (field + 4 counter sites); the
+  `contextShift bool` on the runner ref is **upstream's** field (coexists with
+  the API-level `Shift *bool`), not a fork leftover. `template/`, `tools/`,
+  `ml/`, `server/metrics.go` have zero net diff (blob-identical).
+- **NCCL.** Re-confirmed inert on the NCCL-free builder at b12973: configure
+  logs `Could NOT find NCCL` + a multi-GPU performance warning only; the
+  default-ON `GGML_CUDA_NCCL` path (unchanged since b12177) degrades to a
+  warning. Build stays green with no flag.
+- **Go gate (Phase 3).** On the rebuilt builder (`go1.26.11`, image
+  `314fa93abf05`): `go build ./...` ✓, `go vet ./...` ✓,
+  `go test $(go list ./... | grep -vE 'mlx|mlxrunner')` ✓ — 45 packages ok,
+  0 failures (~2 min). Module cache fetched only x/sync v0.25.0 / x/sys
+  v0.50.0 / x/crypto v0.59.0. The mlx dlopen link failure on glibc 2.28
+  remains pre-existing and excluded.
+- **Six fork-semantics areas verified intact** (semantic audit of the merged
+  tree): graph safety multiplier (in the `PredictServerVRAM` total), FA gate
+  (support check inside the `userSet` branch — gate wins over opt-in),
+  `/api/metrics` ghost-flagging (only while a model is loaded), functiongemma
+  fallback, sorted tool defs, VRAM components. The `h_nextn` kind now matches
+  `bufferSizeRegex` and is counted in per-device totals (pre-merge it matched
+  nothing) — a strict improvement, with a dedicated test
+  (`llm/llama_server_test.go:3193`). Pre-existing caveat (not a merge
+  regression): the labeled `vram_breakdown` struct has only Weights/KVCache/
+  Graph fields, so auxiliary kinds (h_nextn, layer input, rotation, output,
+  RS) appear in `vram_by_gpu` but not in the three labeled components.
+- **Full clean build (Phase 4).** `OLLAMA_VERSION=2.4.0-sync ./build-local.sh
+  --clean` (~33 min): fresh llama.cpp clone at b12973 (`59b716523`), the full
+  patch chain (001 v0.40.21 + 1000–1007) applied via CMake PATCH_COMMAND with
+  zero errors, `ggml-cuda` green, **154 sm_37 ELF sections** in
+  `dist/lib/ollama/cuda_v11/libggml-cuda.so` (9-arch sweep, 1386 sections
+  total), `dist/bin/ollama --version` → `2.4.0-sync`. No new-kernel nvcc 11.4
+  failures — the mmq-few / fattn-vec / GDN instantiations compile with
+  warnings only (1007 carries the EDG fix; GDN replay is template-param
+  `if constexpr`).
+- **Builder cache miss.** The `rockylinux:8` base tag had moved, invalidating
+  every builder layer → one full GCC 10 + CMake 4 source rebuild (~40 min
+  one-off). Recommendation (deferred, not part of this sync): pin the base by
+  digest in `docker/builder/Dockerfile` to restore layer caching.
