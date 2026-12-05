@@ -1,10 +1,10 @@
 diff --git a/ggml/src/ggml-cuda/CMakeLists.txt b/ggml/src/ggml-cuda/CMakeLists.txt
-index 297d9ff..28ce965 100644
+index 00d1156..81bb3f3 100644
 --- a/ggml/src/ggml-cuda/CMakeLists.txt
 +++ b/ggml/src/ggml-cuda/CMakeLists.txt
-@@ -132,6 +132,35 @@ if (CUDAToolkit_FOUND)
-                              ${GGML_SOURCES_CUDA}
-                             )
+@@ -131,6 +131,35 @@ if (CUDAToolkit_FOUND)
+ 
+     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
  
 +    # ollama37: nvcc < 11.5 never defines __CUDA_ARCH_LIST__, so system_info
 +    # omits "CUDA : ARCHS = ..." and ollama cannot filter out GPUs the build has
@@ -39,10 +39,10 @@ index 297d9ff..28ce965 100644
          add_compile_definitions(GGML_CUDA_USE_GRAPHS)
      endif()
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 97659e6..c4a0949 100644
+index fbac41f..d6b31ad 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -6297,6 +6297,10 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -4796,6 +4796,10 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
  
      #ifdef __CUDA_ARCH_LIST__
          features.push_back({ "ARCHS", STRINGIFY(__CUDA_ARCH_LIST__) });

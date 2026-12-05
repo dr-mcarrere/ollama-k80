@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
-index 1515572..2e85466 100644
+index f19ed62..31b8236 100644
 --- a/ggml/src/ggml-cuda/fattn.cu
 +++ b/ggml/src/ggml-cuda/fattn.cu
-@@ -633,8 +633,15 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+@@ -788,8 +788,15 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
      // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
      const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
  
@@ -14,35 +14,49 @@ index 1515572..2e85466 100644
 +    }
 +
      // If Turing tensor cores are available, use them:
--    if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
-+    if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72 && mma_f16_ok) {
+-    if (turing_mma_available(cc)) {
++    if (turing_mma_available(cc) && mma_f16_ok) {
          if (can_use_vector_kernel) {
              if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
                  // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4
-@@ -669,7 +676,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
-         gqa_ratio_eff *= 2;
-     }
+@@ -823,7 +830,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     // the tile kernel for DKQ=576 only has the ncols2 = 4 and 16 variants
+     const best_fattn_kernel tile_kernel = Q->ne[0] == 576 && gqa_ratio % 4 != 0 ? BEST_FATTN_KERNEL_NONE : BEST_FATTN_KERNEL_TILE;
  
 -    if (volta_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
 +    if (volta_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72 && mma_f16_ok) {
-         if (can_use_vector_kernel && Q->ne[1] * gqa_ratio_eff <= 2) {
+         if (can_use_vector_kernel && Q->ne[1] * ncols2 <= 2) {
              return BEST_FATTN_KERNEL_VEC;
          }
-@@ -680,7 +687,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+@@ -834,12 +841,12 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     }
+ 
+     // On CDNA, the sparse MMA kernel is used for DKQ=576 regardless of the head size heuristics.
+-    if (amd_mfma_available(cc) && ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 16)) {
++    if (amd_mfma_available(cc) && ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 16) && mma_f16_ok) {
+         return BEST_FATTN_KERNEL_MMA_F16;
      }
  
      // AMD MFMA needs a certain minimum batch size to outscale the tile kernel for large head sizes.
 -    if (amd_mfma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
 +    if (amd_mfma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72 && mma_f16_ok) {
-         if ((Q->ne[0] <= 64 && Q->ne[1] * gqa_ratio_eff > 8)) {
+         if ((Q->ne[0] <= 64 && Q->ne[1] * ncols2 > 8)) {
              return BEST_FATTN_KERNEL_MMA_F16;
          }
-@@ -696,7 +703,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+@@ -855,14 +862,14 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
      }
  
      // AMD WMMA is faster than the tile kernel if the wide tiles with high arithmetic intensity can be utilized.
 -    if ((amd_wmma_available(cc) && gqa_opt_applies && Q->ne[0] <= 256) && Q->ne[0] != 40 && Q->ne[0] != 72 &&
 +    if ((amd_wmma_available(cc) && gqa_opt_applies && Q->ne[0] <= 256 && mma_f16_ok) && Q->ne[0] != 40 && Q->ne[0] != 72 &&
-             Q->ne[1] * gqa_ratio_eff > (Q->ne[0] <= 128 ? 8 : 16)) {
+             Q->ne[1] * ncols2 > (Q->ne[0] <= 128 ? 8 : 16)) {
          return BEST_FATTN_KERNEL_MMA_F16;
      }
+ 
+     // Mask-less attention with many queries (e.g. vision encoders) cannot use the GQA tiles above.
+     // The WMMA kernel is still much faster than the tile kernel for this case:
+-    if (amd_wmma_available(cc) && !mask && Q->ne[0] <= 256 && Q->ne[1] >= 128) {
++    if (amd_wmma_available(cc) && !mask && Q->ne[0] <= 256 && Q->ne[1] >= 128 && mma_f16_ok) {
+         return BEST_FATTN_KERNEL_MMA_F16;
+     }
+ 
