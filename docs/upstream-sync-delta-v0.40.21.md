@@ -216,3 +216,37 @@ post-merge, not textually resolved):
   every builder layer → one full GCC 10 + CMake 4 source rebuild (~40 min
   one-off). Recommendation (deferred, not part of this sync): pin the base by
   digest in `docker/builder/Dockerfile` to restore layer caching.
+- **Smoke matrix (Phase 5): G1–G5 all PASS** on `ollama37:sync-v0.40.21-cd1b73b`
+  (2× K80, test port 11437): both GPUs `compute=3.7` via `cuda_v11`, patch-1006
+  arch line present, zero NCCL lines; `/api/metrics` idle = 2 GPU entries, no
+  ghost (idle baseline 121 MiB/die); qwen2.5:0.5b exact-string generation at
+  ~71 tok/s decode + parsed tool call, runner args `--flash-attn off
+  --cache-type-k f16 --cache-type-v f16`; bonsai-2:2b thinking + k2-horizon
+  tool call both parse on the merged Go tree; qwen4 one-token probe: **no
+  `unknown pre-tokenizer type: 'qwen4'`**, mmproj (840.7 MiB) loaded with
+  vision encoder, `h_nextn` line present and parsed, 42/42 layers fit, ~9 GiB
+  weights on the K80s / ~25 GiB host, prefill 7.7 tok/s on the probe.
+- **A1 — pre-existing fork bug, NOT a merge regression (diagnosed 2026-12-05,
+  not fixed in this sync).** Single-GPU runners placed on host GPU ≥ 1 are
+  mis-keyed in the Go VRAM tracking: the runner (launched with
+  `CUDA_VISIBLE_DEVICES=<host ID>`, one visible device, `--main-gpu` rewritten
+  to 0 by `singleLlamaServerGPUPlacement`) logs its buffers as `CUDA0`, while
+  `vramByDevice`/`componentsByDevice`/`systemFreeAtLoad` are keyed by the host
+  name `CUDA1` — so that GPU's resident VRAM is invisible to `VRAMByGPU`,
+  `GetDeviceInfos`, `VRAMComponents` and `updateFreeSpace` (observed: ~10 GiB
+  inflated "available" on a 10.5 GiB-resident GPU1). Evidence it pre-dates
+  this sync: the device-keying code is byte-identical pre/post merge (merge
+  diff touches none of it), and the engine prints runner-local ordinals
+  identically at b12177 and b12973 (emission, naming and `main_gpu` selection
+  byte-identical; no `-S` hits in the window). Origin: fork `/api/metrics`
+  (b203b56eb, #98) × upstream single-GPU filter (#13317) + MainGPU rewrite
+  (#16031). Correct fix (filed as follow-up): at parse time, remap each runner-
+  local token to the host device name using the launch's visible-device
+  mapping (position in `CUDA_VISIBLE_DEVICES`), keeping the host-name lookups
+  intact. Multi-GPU runners and GPU0 placements are unaffected (local == host
+  index).
+- **A2 — qwen4 vision-graph blind spot in /api/metrics (minor).** qwen4's load
+  emits no `mtmd_context` compute-buffer line (bonsai's does), so its ~1.8 GiB
+  vision-graph allocation on GPU0 is absent from the parsed totals (metrics
+  `vram_free` 2.6 GiB vs physical 0.77 GiB). Cosmetic for placement (the
+  runner's own accounting is correct); noted for the metrics follow-up.
