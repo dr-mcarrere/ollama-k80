@@ -22,15 +22,16 @@ CMake-gated off and filed as an issue, keeping the K80 build green.
 | 1005 | `1005-cublas-bf16-pre-volta.patch` | sync | Pin the cuBLAS compute type to F32 on pre-Volta NVIDIA: the BF16 branch keeps `GGML_TYPE_BF16` for small matrices, and `cublasGemmEx(CUDA_R_16BF)` needs cc >= 8.0 → `CUBLAS_STATUS_ARCH_MISMATCH` (repro: `gemma4:e4b` on K80 aborted llama-server) |
 | 1006 | `1006-cuda-arch-list-from-cmake.patch` | sync | nvcc < 11.5 never defines `__CUDA_ARCH_LIST__`, so `system_info` carried no `CUDA : ARCHS` and ollama disabled GPU/arch filtering (startup WARN, unmatched GPUs not filtered). Emit the list from `CMAKE_CUDA_ARCHITECTURES` in the same 3-digit form |
 | 1007 | `1007-mmq-few-ifconstexpr-cuda11.patch` | sync | b12969 new few-row kernel `mul_mat_q_few` (cp.async path, compiles only for arch >= 80): the `load_stage` device lambda does `if constexpr (unaligned)` on its `[&]`-captured local, which nvcc 11.4 (EDG) cannot constant-fold through the closure ("the value of *this cannot be used as a constant") -> `expression must have a constant value` for all 45 template instantiations (Q8_0/Q3_K/Q4_K/Q5_K/Q6_K/IQ3_S/IQ4_NL/IQ4_XS/NVFP4, fp4 on/off). Port to a plain `if`: `unaligned` is a per-instantiation compile-time constant, so the dead branch is elided either way. No CMake gate: the whole kernel stays in the build; K80 (arch 37) uses the file's register-based fallback path, which was already green.
+| 1008 | `1008-mmvq-k80.patch` | #563-era (deferred cluster #563-#585) | `mmvq-k80` q4_K/q6_K/q5_1/q8_0/MXFP4 dense mat-vec (+ `_ny` 2-4-token + `_id` single-token MoE decode entries) — the K80 decode path; runtime-gated `cc < 500` |
+| 1009 | `1009-mmid-k80.patch` | same cluster | `mmid-k80` grouped-expert (MoE) prefill mat-vec-id (routing count/plan/scatter + tile GEMM, Q4_K/Q6_K/Q5_1/Q8_0); `GGML_K80_MMID_SLOTS` override; also mirrors the new b12973 `ggml_cuda_mul_mat_id_needs_sync` CUDA-graphs compat check |
+| 1010 | `1010-mmvf-k80.patch` | same cluster | `mmvf-k80` F16 dense mat-vec + `kqv_k80` decode-attention helper + `ggml_cuda_k80_attn_per_token` (2-4-token) |
+| 1011 | `1011-dequantize-q4k-k80.patch` | #585 | `dequantize_block_q4_K_k80` (one-PRMT-per-value row dequant) + its selection in the F32 cuBLAS prefill path (`ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>` branch) |
+| 1012 | `1012-fattn-k80-prefill.patch` | #385 line | K80 dense-prefill FA dispatch: WMMA-F16 selection branch + launch case + `BEST_FATTN_KERNEL_WMMA_F16` enum + alloc-size case; self-sufficient (forward-declares the WMMA entry so numeric apply order holds; 1013 swaps the decl for the header include) |
+| 1013 | `1013-fattn-wmma-f16.patch` | #385 line | Volta WMMA FA kernel `fattn-wmma-f16.cu/.cuh` (677+51 lines) restored onto b12973's restructured `fattn_kernel_t` ABI; `GGML_PREC_DEFAULT`→`GGML_PREC_UNDEFINED` (b12973 rename); gate = exactly-Volta (`ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_VOLTA`) — inert on K80 (sm_37) by design, restores FA speed on sm_70 cards in the 470 datacenter sweep |
 
-## Deferred (follow-up commits, same numbering)
-
-- Perf kernels (correctness-neutral, throughput): `mmvq-k80`, `mmvf-k80`,
-  `mmid-k80` grouped-expert prefill, `dequantize_block_q4_K_k80`, K80 dense
-  prefill in `fattn.cu` (#563 #565 #567 #571 #572 #580 #583 #584 #585).
-  Baseline: b12177 compiles and runs on sm_37 without them — just slower.
-- Volta WMMA FA kernel port (`fattn-wmma-f16.cu`): 1003 ships the guard
-  (falls back to VEC); the WMMA kernel restores Volta FA speed.
+The perf kernels (1008-1011) and the FA dispatch/WMMA port (1012-1013) are
+now patches — see the Patches table. Verification: 2026-12-06, see
+docs/k80-phase2-findings.md.
 
 ## Absorbed upstream / obsolete under the llama-server engine (do NOT port)
 
@@ -69,9 +70,26 @@ CMake-gated off and filed as an issue, keeping the K80 build green.
   is a context that outlives the call) and inherited from the fork-era patch;
   an atomic would remove the formal UB but is not worth re-generating a
   runtime-verified patch for. Revisit if a TSan-style audit lands here.
+  2026-12-06 harness evidence: `test-backend-ops -j>1` (multi-context per
+  die) exposed the `k80_fill_prev` teardown race as a silent segfault at
+  worker destruction — 2 of 2 multi-worker runs died mid-run, while the same
+  in-flight cases pass serially. Production config (one context per die,
+  sequential teardown) is unaffected; a per-device slot (or mutex) fix is
+  recommended before anyone runs multi-context workloads on one die.
 - **1005 ignores `GGML_CUDA_CUBLAS_COMPUTE_TYPE` on pre-Volta.** The pin is a
   hardware-safety guard (BF16 GEMM needs cc >= 8.0), so it deliberately wins
   over the debug override. Set `GGML_CUDA_CUBLAS_COMPUTE_TYPE` on Volta+ only.
+- **Upstream b12973 gap (issue to file).** `ggml_get_to_fp32_nc_cuda`
+  (convert.cu:802) has no K-quant/IQ/MXFP4/NVFP4 entries while
+  `ggml_backend_cuda_device_supports_op` reports all quant types supported →
+  K-quant MUL_MAT with a k_v/m_v src0 view on the cuBLAS fallback path hits
+  `GGML_ASSERT(convert_func != nullptr)` (ggml-cuda.cu:1991). Repro (any
+  GPU, b12973 + test-backend-ops): `MUL_MAT(type_a=q4_K,type_b=f32,m=1000,
+  n=16,k=1024,k_v=1280)`; on K80 the exposed class is q4_K/q5_K/q6_K
+  k_v=1280 n∈{5,8,9,13,16} + q4_K k_v=5120 n=13 (n≤4 is served by 1008's
+  `_ny` kernel and passes). Not caused by the K80 series (convert.cu and the
+  crashing branch are unmodified upstream code) — but it is a live crash
+  path on this engine; the issue text is in docs/k80-phase2-findings.md.
 
 ## Scratch verification (no CUDA 11.4 on the workstation)
 
@@ -144,6 +162,16 @@ pre-Volta fallback anywhere in the window; new `.cu` files are arch-safe
 self-gated at `__CUDA_ARCH__ >= 800` / `CUDART >= 11080` — 1007 carries the
 EDG fix). 1007 compile-verified under nvcc 11.4.3 (`kilo-compilecheck:cuda11.4`,
 `-std=c++17`) for both `sm_37` and `sm_80`.
+
+Re-verification 2026-12-06 against **b12973** (Phase 2A, 1008-1013): the full
+chain `001 + 1000..1013` applies cleanly on a fresh clone (byte-identical
+`diff -r` vs the working port), `ggml-cuda` compiles green under nvcc 11.4.3
+for BOTH sm_37 and sm_80 (`GGML_CUDA_NCCL=OFF`), MUL_MAT correctness
+1089/1089 vs CPU reference on a Tesla K80 (test-backend-ops,
+q4_K/q5_K/q6_K/q8_0/f16, MUL_MAT + MUL_MAT_ID). Runtime A/B vs the unpatched
+sync line: ornith-1.5:9b decode 14.88 vs 7.48 t/s (1.99x) and
+Mellum2.1-12B-A2.5B (Instruct Q4_K_M) decode 29.63 vs 13.01 t/s (2.28x) /
+prefill 165.0 vs 110.5 t/s (1.49x). Full record: docs/k80-phase2-findings.md.
 
 Audit of every cuBLAS call site against pre-Volta (cc 3.7): `mul_mat_cublas`
 covered by 1000 + 1005; `conv2d`/`conv3d` never take the cuBLAS path on K80
