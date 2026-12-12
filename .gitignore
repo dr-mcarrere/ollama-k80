@@ -21,3 +21,6 @@ tests/node_modules/
 integration/testdata/models/
 
 # Vitest reporter output (junit.xml), written per run.
+
+# Kilo agent workspace (per-session plans, A/B scratch, logs)
+.kilo/
