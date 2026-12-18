@@ -5,6 +5,10 @@
 .swp
 dist
 /build
+build-flavor
+build-vmad-off
+dist-flavor
+dist-vmad-off
 !tests/testcases/build
 .cache
 .gocache
