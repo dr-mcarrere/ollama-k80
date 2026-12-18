@@ -1,5 +1,7 @@
 #include "mmvq-k80.cuh"
 
+#include <cstdlib>
+
 static constexpr int MMVQ_K80_ROWS  = 4; // rows per warp: the warp loads src1 once for all of them
 static constexpr int MMVQ_K80_WARPS = 4;
 
@@ -586,8 +588,16 @@ static bool mmvq_k80_type(const ggml_type type) {
         || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_Q2_0;
 }
 
+// K80 flavor gate (A3): GGML_CUDA_K80_Q2_0, default 1; 0 bypasses the K80 Q2_0 kernel
+static bool k80_q2_0_enabled() {
+    static const bool enabled = getenv("GGML_CUDA_K80_Q2_0") == nullptr
+                             || atoi(getenv("GGML_CUDA_K80_Q2_0")) != 0;
+    return enabled;
+}
+
 bool ggml_cuda_should_use_mmvq_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
     return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
+        && (src0->type != GGML_TYPE_Q2_0 || k80_q2_0_enabled()) // K80 flavor gate (A3)
         && mmvq_k80_type(src0->type)
         && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
         && src1->ne[1] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 && src0->ne[2] == 1 && src0->ne[3] == 1
@@ -662,6 +672,7 @@ bool ggml_cuda_should_use_mmvq_k80_id(const ggml_tensor * src0, const ggml_tenso
         const ggml_tensor * dst, int cc) {
     const int64_t n_used = ids->ne[0];
     return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
+        && (src0->type != GGML_TYPE_Q2_0 || k80_q2_0_enabled()) // K80 flavor gate (A3)
         && mmvq_k80_type(src0->type)
         && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32
         && dst->ne[2] == 1 && src1->ne[2] == 1 && ids->ne[1] == 1 // one token

@@ -560,6 +560,11 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
 #if __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A || defined(GGML_USE_MUSA)
     return __dp4a(a, b, c);
 #elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 500
+#if defined(GGML_CUDA_DISABLE_VMAD) // K80 flavor gate (A4): compile-time, original byte-loop fallback
+    const int8_t * a8 = (const int8_t *) &a;
+    const int8_t * b8 = (const int8_t *) &b;
+    return c + a8[0]*b8[0] + a8[1]*b8[1] + a8[2]*b8[2] + a8[3]*b8[3];
+#else
     // Kepler has no __dp4a, but its video instruction VMAD multiplies and adds one
     // sign-extended byte from each operand natively. See #522.
     asm("vmad.s32.s32.s32 %0, %1.b0, %2.b0, %0;\n\t"
@@ -567,6 +572,7 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
         "vmad.s32.s32.s32 %0, %1.b2, %2.b2, %0;\n\t"
         "vmad.s32.s32.s32 %0, %1.b3, %2.b3, %0;" : "+r"(c) : "r"(a), "r"(b));
     return c;
+#endif // defined(GGML_CUDA_DISABLE_VMAD)
 #else // __CUDA_ARCH__ >= GGML_CUDA_CC_DP4A || defined(GGML_USE_MUSA)
     const int8_t * a8 = (const int8_t *) &a;
     const int8_t * b8 = (const int8_t *) &b;

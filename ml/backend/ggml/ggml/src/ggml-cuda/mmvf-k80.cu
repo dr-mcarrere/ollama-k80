@@ -1,5 +1,7 @@
 #include "mmvf-k80.cuh"
 
+#include <cstdlib>
+
 static constexpr int MMVF_K80_THREADS = 128;
 static constexpr int MMVF_K80_STEPS   = 4; // steps per block: amortizes the shared-memory src1 load
 
@@ -200,6 +202,12 @@ static __global__ void kqv_k80_reduce(const float * __restrict__ partial, float 
 }
 
 bool ggml_cuda_should_use_kqv_k80(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
+    // K80 flavor gate (A5): GGML_CUDA_K80_KQV, default 1; 0 bypasses the K80 KQV helper
+    static const bool k80_kqv_enabled = getenv("GGML_CUDA_K80_KQV") == nullptr
+                                     || atoi(getenv("GGML_CUDA_K80_KQV")) != 0;
+    if (!k80_kqv_enabled) {
+        return false;
+    }
     const int64_t r2 = src0->ne[2] > 0 ? src1->ne[2] / src0->ne[2] : 0;
     return GGML_CUDA_CC_IS_NVIDIA(cc) && cc < 500 // Kepler
         && src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32

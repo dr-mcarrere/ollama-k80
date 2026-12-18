@@ -3742,10 +3742,17 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
     ggml_cuda_set_device(cuda_ctx->device);
 
-    ggml_cuda_k80_clock_fill(*cuda_ctx);
+    // K80 flavor gate (A2): GGML_CUDA_K80_CLOCK_FILL, default 1; 0 skips the filler launches
+    static const bool k80_clock_fill_enabled = getenv("GGML_CUDA_K80_CLOCK_FILL") == nullptr
+                                             || atoi(getenv("GGML_CUDA_K80_CLOCK_FILL")) != 0;
+    if (k80_clock_fill_enabled) {
+        ggml_cuda_k80_clock_fill(*cuda_ctx);
+    }
 
 #ifdef USE_CUDA_GRAPH
-    static const bool disable_cuda_graphs_due_to_env = (getenv("GGML_CUDA_DISABLE_GRAPHS") != nullptr);
+    // K80 flavor gate (A1): GGML_CUDA_DISABLE_GRAPHS, 0/1, default 0 (graphs enabled)
+    static const bool disable_cuda_graphs_due_to_env = getenv("GGML_CUDA_DISABLE_GRAPHS") != nullptr
+                                                     && atoi(getenv("GGML_CUDA_DISABLE_GRAPHS")) != 0;
 
     // Objects required for CUDA Graph
     if (cuda_ctx->cuda_graph == nullptr) {
