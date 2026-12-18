@@ -2,6 +2,8 @@
 ollama
 dist
 build
+build-flavor
+build-vmad-off
 .env
 .cache
 test_data

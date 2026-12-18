@@ -1,0 +1,6 @@
+# Wave 2 A4 image: compile-time VMAD-off (GGML_CUDA_DISABLE_VMAD), Kepler dp4a
+# falls back to the original byte loop. Runtime env gates A1/A2/A3/A5 from the
+# flavor branch are also present and default to current behavior.
+FROM ollama37:bench-base-20261218
+
+COPY dist-vmad-off/libggml-cuda.so /usr/lib/ollama/libggml-cuda.so

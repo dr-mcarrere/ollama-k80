@@ -1,0 +1,7 @@
+# Wave 2 flavor image: runtime env gates for A1 (graphs), A2 (clock filler),
+# A3 (Q2_0 kernel), A5 (KQV helper). Gate defaults preserve current behavior;
+# set GGML_CUDA_DISABLE_GRAPHS=1, GGML_CUDA_K80_CLOCK_FILL=0,
+# GGML_CUDA_K80_Q2_0=0, or GGML_CUDA_K80_KQV=0 to disable the respective path.
+FROM ollama37:bench-base-20261218
+
+COPY dist-flavor/libggml-cuda.so /usr/lib/ollama/libggml-cuda.so
