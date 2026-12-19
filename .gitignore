@@ -24,3 +24,7 @@ integration/testdata/models/
 
 # Kilo agent workspace (per-session plans, A/B scratch, logs)
 .kilo/
+
+# Agent session logs and runtime log (regenerable; keep out of the tree)
+.sessions/
+ollama.log
