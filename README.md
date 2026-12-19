@@ -36,6 +36,7 @@ for the previous line).
 - [Tested Models](#tested-models)
 - [How It's Built](#how-its-built)
 - [Upstream sync v0.40.21](#upstream-sync-v04021)
+  - [Phase 1 K80 benchmark (2026-12-13)](#phase-1-k80-benchmark-2026-12-13)
 - [Upstream sync v0.40.16](#upstream-sync-v04016)
 - [Building for other GPUs](#building-for-other-gpus)
 - [Troubleshooting](#troubleshooting)
@@ -141,6 +142,12 @@ The v0.40.21 line adds `qwen2.5:0.5b` (71 tok/s decode) and
 `qwen4:35b-a3b-q4_K_M` (35B MoE, ~5.4 tok/s text decode; vision via CPU encode —
 see the [qwen4 K80 runbook](docs/qwen4-k80-runbook.md)).
 
+The **Phase 1 candidate** (v0.40.21 sync + K80 patches 1008–1013 + 1014, a local
+validation image) additionally loads `ornith-1.5:9b`, `bonsai-2:9b` and
+`ifm/k2-horizon:7b` at 8k on one K80 with 100% GPU placement. Its 4k engine
+comparison, vision/task results and usable-context ladder are in the
+[Phase 1 K80 benchmark](#phase-1-k80-benchmark-2026-12-13).
+
 ## How It's Built
 
 Ollama37 is split into two Docker images so the thing you run stays small:
@@ -220,6 +227,11 @@ the previous line (`v0.40.13`) — a genuine llama.cpp `b11963`→`b12177` engin
 gain. `nemotron-3.5-bolt:e4b` regressed on the new line (MoE decode path) and is
 flagged for a follow-up issue before release.
 
+> **Newer line:** the v0.40.21 + K80-patch candidate results are in the
+> [Phase 1 K80 benchmark](#phase-1-k80-benchmark-2026-12-13). The table above is
+> the historical v0.40.16 matrix, kept for comparison; do not mix the two engine
+> lines.
+
 **Before merge to `main`.** sm37 CI canary + full pipeline (build → deploy →
 canary → models → throughput → mcp) on the sm37 runner, and the
 `nemotron-3.5-bolt:e4b` follow-up. Rollback assets are verified pullable
@@ -281,6 +293,67 @@ NaN/abort.
 35B model on 22.9 GB VRAM; q4_K_M is the only viable GGUF. Full protocol, the
 placement study (incl. the no-op `OLLAMA_GRAPH_SAFETY_MULTIPLIER` finding) and
 the vision OOM analysis: [qwen4 K80 runbook](docs/qwen4-k80-runbook.md).
+
+### Phase 1 K80 benchmark (2026-12-13)
+
+Local validation candidate: **v0.40.21 sync + K80 patches 1008–1013 + 1014
+(VMAD dp4a fallback)**, llama.cpp `b12973`
+(`59b716523f1ba73be12a9f0f51eb4c072b7fa523`), image
+`ollama37:phase0-vmad1014-20261213T102745Z`
+(`sha256:4b6b7eca70d7218166643acddc7ad6f5f13ef38115ce266970961b68fc89c41d`,
+source `07e0f0735675b902b50d57c5956cf62bea9e4bc6`). This is a local validation
+build, **not a published release tag**. The maintainer comparison used
+`ollama37:main-f63c465` (commit `f63c4653985d235d7deba0be612cedd9c1f31226`,
+version 2.3.0; tag/date provenance, no VCS stamp in the binary) and the control
+`ollama37:sync-v0.40.16-0e9a897b` (commit
+`0e9a897b65fd17ad8794b557f62b2cb50ac64353`; VCS-verified).
+
+Protocol: one K80 die (`GPU-39db3229…`, 149 W cap, OCuLink), throwaway container
+per run, `OLLAMA_KEEP_ALIVE=0`, KV f16, `NUM_PARALLEL=1`, FA off, 4k ctx,
+temperature 0, thinking off, 128-token generation, 3 pairs, 20 s between pairs;
+timings from `/api/generate`. The prompt is the recovered 210-char K80
+description prompt (58/56/54 tokens), **not** the ~40-token prompt of the
+v0.40.16 matrix — treat this as an adapted comparison.
+
+**4k decode/prefill (candidate; medians, n=3, min–max in Notes):**
+
+| Model | Quant | Load (s) | Decode (t/s) | Prefill (t/s) | Notes |
+|---|---|---|---|---|---|
+| ornith-1.5:9b | Q4_K_M | 4.85 | **15.02** | 36.55 | 14.87–15.02; 33/33 GPU; 11,162 MiB; visible answer |
+| bonsai-2:9b | Q2_0 | 3.70 | **15.07** | 31.59 | 15.07–15.24; 33/33 GPU; 8,313 MiB |
+| ifm/k2-horizon:7b | Q4_K_M | 3.67 | **15.24** | 37.72 | 15.24–15.39; 37/37 GPU; 6,093 MiB; tag `7b`, 9.0B params |
+
+**Ornith engine comparison (same prompt, same frozen Q4_K_M):**
+
+| Engine | Load (s) | Decode (t/s) | Prefill (t/s) | Notes |
+|---|---|---|---|---|
+| maintainer `main`@f63c465 (2.3.0) | 3.19 | 14.22 | 44.06 | 14.19–14.35; `think:false` ignored → all 128 tokens in `thinking`; no vision projector loaded; 7,807 MiB |
+| candidate (above) | 4.85 | **15.02** | 36.55 | +5.57% decode vs main; 11,162 MiB |
+| control `sync-v0.40.16-0e9a897b` | 4.99 | 7.52 | 28.92 | 7.44–7.52; historical reference only |
+
+**What changed vs the v0.40.16 matrix.** The candidate decodes Ornith at 15.02 vs
+6.38 published (+2.35×), Bonsai at 15.07 vs 8.79 (+1.71×), and K2 at 15.24 vs
+6.47 (+2.36×). These are **whole-runtime** numbers on a different engine line
+and an adapted prompt, not a kernel attribution. The local v0.40.16 control
+rerun measured 7.52 (the published 6.38 is not directly comparable); the
+maintainer's `main` measured 14.22, so the ~17 tok/s he reported was not
+reproduced on this 149 W-capped K80. `main` cannot load Bonsai-2 (Q2_0
+unsupported) or K2 Horizon (`unknown architecture 'k2-horizon'`).
+
+**Capability summary (candidate, one K80):**
+
+| Model | 8k placement | Vision | Text tasks (7×3) | Highest verified text ctx | Peak VRAM @8k |
+|---|---|---|---|---|---|
+| ornith-1.5:9b | 33/33 GPU | 3/3 + 3/3 at **4096** (8192 OOM) | 10/21 | 65,536 (full GPU) | 11,426 MiB (99.9%) |
+| bonsai-2:9b | 33/33 GPU | 3/3 + 3/3 at **8192** | 9/21 | 65,536 (full GPU) | 8,577 MiB |
+| ifm/k2-horizon:7b | 37/37 GPU | N/A (no projector) | 13/21 | 32,768 (partial CPU offload; 8k full GPU) | 6,933 MiB |
+
+Text tasks = C, Python, SQL, terminal, mock tools (MCP-equivalent protocol),
+DE→FR, EN→FR, three repeats each, deterministic scoring; vision is scored
+separately. Context ladder used f16 KV and a 20-minute cap: 256k was not met
+(128k timed out; 256k only with full CPU offload for Ornith/Bonsai and OOM for
+K2). Full protocol, raw data and caveats are recorded in the Phase 1 benchmark
+report (2026-12-13).
 
 ## Building for other GPUs
 
