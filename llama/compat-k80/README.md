@@ -32,6 +32,7 @@ CMake-gated off and filed as an issue, keeping the K80 build green.
 | 1015 | `1015-cuda-launch-count.patch` | #660 | With `GGML_CUDA_LAUNCH_COUNT=<file>` set, ggml-cuda writes the number of dispatched GPU launches to that file (a fused group counts once, a CUDA graph replay counts as the launches it captured); unset, nothing is counted. Backs the `cicd` launch-count gate that fails a model whose count grew, catching edits that turn a fusion off. No runtime behaviour change when unset |
 | 1016 | `1016-k80-iq4nl-and-fp32-5to8.patch` | #609 line | Extends the K80 decode kernels of 1008/1009: `IQ4_NL` support (`mmvq_k80_iq4_nl` dense mat-vec + `mmid_k80_raw<IQ4_NL>` MoE mat-vec with the `k80_iq4nl_lookup4` nibble-slice decode) and the `_ny` path widened from 2-4 to 2-8 tokens (5-8 inputs split 4 + rest, or 3 + 2, so no launch gets a single input) |
 | 1017 | `1017-k80-q2-0-dequant.patch` | #585 | `dequantize_block_q2_0_k80` (16 threads/block, one qs byte = 4 weights per thread, PRMT magic decode, one float4 store; bit-identical to `dequantize_q2_0`) + `dequantize_row_q2_0_k80_cuda` selected in `ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>` for pre-Volta NVIDIA alongside Q4_K. Bonsai-2 9B Q2_0 8k: prefill 88.23 → 92.77 t/s (+5.15%), decode 14.41 → 14.42 (neutral), output sha256 and launch count (146,810) identical, peak VRAM 3324 MiB; synthetic bit-exact PASS; test-backend-ops Q2_0 160/160; full suite hits the pre-existing b12973 `to_fp32_nc` assert (D1) |
+| 1018 | `1018-k80-q2-0-mmvq.patch` | #585 | K80 Q2_0 decode kernel ported from v2.3.9: `mmvq_k80_q2_0` (8 rows/warp, 4-lane/block, 8 blocks/step, 2-byte-aligned `block_q2_0` via `mmvq_k80_ld4`, PRMT magic decode, F32 activations) + Q2_0 in the shared `mmvq_k80_type` set (dense + `_id`) and launch branch; `ne[0] % QK2_0 == 0` gate; `_ny` 2-8 token paths stay generic. Bonsai-2 9B Q2_0 8k: decode 14.41 → 16.35 t/s (+13.46%), prefill 92.77 → 93.09 (neutral), wall −1.58%, output sha256 identical (3/3 pairs), launch count 146,810 unchanged, VRAM 3324 MiB; test-backend-ops Q2_0 160/160 + MUL_MAT_ID Q2_0 75/75; Q2_0 `_id` batch-1 included after pass |
 
 The perf kernels (1008-1011), the FA dispatch/WMMA port (1012-1013), the VMAD
 dp4a fallback (1014), the launch-count probe (1015) and the IQ4_NL/_ny
@@ -41,7 +42,8 @@ below.
 
 Note (2026-12-19): patch 1017 (K80 Q2_0 fast dequant, Wave B Q2_0 prefill
 optimization) was added after the consolidation above; the series is now
-1000–1017.
+1000–1017. Patch 1018 (K80 Q2_0 MMVQ decode kernel, Wave C Q2_0 decode
+optimization) was added the same day; the series is now 1000–1018.
 
 ## Absorbed upstream / obsolete under the llama-server engine (do NOT port)
 
