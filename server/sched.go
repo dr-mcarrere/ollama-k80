@@ -875,6 +875,11 @@ func (req *LlmRequest) applyAutomaticGenerationBatch(f *gguf.Model, completion b
 	if req.opts.NumBatch < llamaServerGenerationBatchMedium && keplerMoEBatch1024(f, effectiveCtx, predictedVRAM, availableMemory, gpus) {
 		req.opts.NumBatch = llamaServerGenerationBatchMedium
 	}
+	if req.opts.NumBatch >= llamaServerGenerationBatchDefault && req.opts.NumBatch < llamaServerGenerationBatchLarge {
+		if batch := keplerDenseBatch(f, effectiveCtx, predictedVRAM, availableMemory, gpus); batch > req.opts.NumBatch {
+			req.opts.NumBatch = batch
+		}
+	}
 }
 
 func hasKeplerDevice(gpus []ml.DeviceInfo) bool {
@@ -894,6 +899,28 @@ func keplerMoEBatch1024(f *gguf.Model, effectiveCtx int, predictedVRAM, availabl
 		return false
 	}
 	return generationBatchFits(llamaServerGenerationBatchMedium, predictedVRAM, availableMemory)
+}
+
+// keplerDenseBatch promotes the automatic prefill batch on dense Kepler models
+// when the K80 has enough VRAM headroom. Measured on Bonsai-2 9B Q2_0 at 8k
+// (2026-12-19): -ub 1024/2048 lifted prefill 88.15 -> 98.56/100.64 t/s
+// (+11.8%/+14.2%) with identical output and unchanged decode, using
+// 3650/4298 MiB peak VRAM. MoE models keep keplerMoEBatch1024; inkling2_loop
+// stays at 512 because its larger batch buffer spills it from 2 dies to 3.
+func keplerDenseBatch(f *gguf.Model, effectiveCtx int, predictedVRAM, availableMemory uint64, gpus []ml.DeviceInfo) int {
+	if f == nil || effectiveCtx > 16384 || !hasKeplerDevice(gpus) {
+		return 0
+	}
+	if f.KV().Uint("expert_count") != 0 || f.KV().Architecture() == "inkling2_loop" {
+		return 0
+	}
+	if generationBatchFits(llamaServerGenerationBatchLarge, predictedVRAM, availableMemory) {
+		return llamaServerGenerationBatchLarge
+	}
+	if generationBatchFits(llamaServerGenerationBatchMedium, predictedVRAM, availableMemory) {
+		return llamaServerGenerationBatchMedium
+	}
+	return 0
 }
 
 func automaticGenerationBatch(effectiveCtx int, predictedVRAM, availableMemory uint64, flashAttention ml.FlashAttentionType, gpus []ml.DeviceInfo) int {

@@ -44,7 +44,8 @@ When updating, touch only this list:
 - `ml/device.go` (+`_test.go`) — CUDA 11.4 FA support (Volta-only, #385)
 - `server/metrics.go` (+`_test.go`) — `GET /api/metrics`
 - `server/sched.go` (+`_test.go`) — `serverMetrics` counters, `keplerMoEBatch1024`,
-  `hasKeplerDevice`, `bestMinimalGPUSubsetFit`, `applyAutomaticGenerationBatch`
+  `keplerDenseBatch`, `hasKeplerDevice`, `bestMinimalGPUSubsetFit`,
+  `applyAutomaticGenerationBatch`
 - `server/routes.go` (+`routes_options_test.go`) — `/api/metrics` route,
   `disableDefaultDraft` (Kepler), default ctx 4096 when the GPUs cannot run FA
 - `discover/runner.go` — 15 s bootstrap/refresh timeout (multi-die Kepler)

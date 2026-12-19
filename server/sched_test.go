@@ -1303,6 +1303,271 @@ func TestAutomaticGenerationBatch(t *testing.T) {
 	}
 }
 
+func readKeplerTestModel(t *testing.T, kv gguftest.KV) *gguf.Model {
+	t.Helper()
+	path, _ := createBinFile(t, kv, nil)
+	f, err := gguf.ReadModel(path, 1024)
+	require.NoError(t, err)
+	return f
+}
+
+func TestKeplerDenseBatch(t *testing.T) {
+	dense := readKeplerTestModel(t, gguftest.KV{"general.architecture": "qwen35"})
+	moe := readKeplerTestModel(t, gguftest.KV{
+		"general.architecture": "qwen35",
+		"qwen35.expert_count":  uint32(8),
+	})
+	inkling2Loop := readKeplerTestModel(t, gguftest.KV{"general.architecture": "inkling2_loop"})
+	kepler := []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: 3, ComputeMinor: 7, FreeMemory: 11 * format.GibiByte}}
+
+	tests := []struct {
+		name      string
+		model     *gguf.Model
+		ctx       int
+		predicted uint64
+		available uint64
+		gpus      []ml.DeviceInfo
+		want      int
+	}{
+		{
+			name:      "dense Kepler with 2048 headroom promotes to 2048",
+			model:     dense,
+			ctx:       8192,
+			predicted: 3 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      kepler,
+			want:      2048,
+		},
+		{
+			name:      "dense Kepler without 2048 headroom steps down to 1024",
+			model:     dense,
+			ctx:       8192,
+			predicted: 7 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      kepler,
+			want:      1024,
+		},
+		{
+			name:      "dense Kepler without 1024 headroom stays out",
+			model:     dense,
+			ctx:       8192,
+			predicted: 8500 * format.MebiByte,
+			available: 11 * format.GibiByte,
+			gpus:      kepler,
+			want:      0,
+		},
+		{
+			name:      "context above the 16384 cap stays out",
+			model:     dense,
+			ctx:       16385,
+			predicted: 3 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      kepler,
+			want:      0,
+		},
+		{
+			name:      "non-Kepler CUDA stays out",
+			model:     dense,
+			ctx:       8192,
+			predicted: 3 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: 8, ComputeMinor: 6, FreeMemory: 11 * format.GibiByte}},
+			want:      0,
+		},
+		{
+			name:      "non-CUDA GPU stays out",
+			model:     dense,
+			ctx:       8192,
+			predicted: 3 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "Metal"}, ComputeMajor: 3, ComputeMinor: 0, FreeMemory: 11 * format.GibiByte}},
+			want:      0,
+		},
+		{
+			name:      "MoE model stays out (keplerMoEBatch1024 owns it)",
+			model:     moe,
+			ctx:       8192,
+			predicted: 3 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      kepler,
+			want:      0,
+		},
+		{
+			name:      "inkling2_loop stays out",
+			model:     inkling2Loop,
+			ctx:       8192,
+			predicted: 3 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      kepler,
+			want:      0,
+		},
+		{
+			name:      "nil model stays out",
+			model:     nil,
+			ctx:       8192,
+			predicted: 3 * format.GibiByte,
+			available: 11 * format.GibiByte,
+			gpus:      kepler,
+			want:      0,
+		},
+		{
+			name:      "unknown memory follows generationBatchFits and promotes to 2048",
+			model:     dense,
+			ctx:       8192,
+			predicted: 0,
+			available: 0,
+			gpus:      kepler,
+			want:      2048,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, keplerDenseBatch(tt.model, tt.ctx, tt.predicted, tt.available, tt.gpus))
+		})
+	}
+}
+
+func TestApplyAutomaticGenerationBatchKepler(t *testing.T) {
+	dense := readKeplerTestModel(t, gguftest.KV{"general.architecture": "qwen35"})
+	moe := readKeplerTestModel(t, gguftest.KV{
+		"general.architecture": "qwen35",
+		"qwen35.expert_count":  uint32(8),
+	})
+	k80 := []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: 3, ComputeMinor: 7, FreeMemory: 11 * format.GibiByte}}
+
+	tests := []struct {
+		name         string
+		model        *gguf.Model
+		effectiveCtx int
+		predicted    uint64
+		available    uint64
+		gpus         []ml.DeviceInfo
+		completion   bool
+		numBatchAuto bool
+		initialBatch int
+		want         int
+	}{
+		{
+			name:         "dense Kepler promotes to 2048 with headroom",
+			model:        dense,
+			effectiveCtx: 8192,
+			predicted:    3 * format.GibiByte,
+			available:    11 * format.GibiByte,
+			gpus:         k80,
+			completion:   true,
+			numBatchAuto: true,
+			initialBatch: 512,
+			want:         2048,
+		},
+		{
+			name:         "dense Kepler steps down to 1024 without 2048 headroom",
+			model:        dense,
+			effectiveCtx: 8192,
+			predicted:    7 * format.GibiByte,
+			available:    11 * format.GibiByte,
+			gpus:         k80,
+			completion:   true,
+			numBatchAuto: true,
+			initialBatch: 512,
+			want:         1024,
+		},
+		{
+			name:         "dense Kepler stays at 512 without 1024 headroom",
+			model:        dense,
+			effectiveCtx: 8192,
+			predicted:    8500 * format.MebiByte,
+			available:    11 * format.GibiByte,
+			gpus:         k80,
+			completion:   true,
+			numBatchAuto: true,
+			initialBatch: 512,
+			want:         512,
+		},
+		{
+			name:         "MoE keeps the existing Kepler 1024 rule",
+			model:        moe,
+			effectiveCtx: 8192,
+			predicted:    3 * format.GibiByte,
+			available:    11 * format.GibiByte,
+			gpus:         k80,
+			completion:   true,
+			numBatchAuto: true,
+			initialBatch: 512,
+			want:         1024,
+		},
+		{
+			name:         "dense Kepler above the context cap stays at 512",
+			model:        dense,
+			effectiveCtx: 32768,
+			predicted:    3 * format.GibiByte,
+			available:    11 * format.GibiByte,
+			gpus:         k80,
+			completion:   true,
+			numBatchAuto: true,
+			initialBatch: 512,
+			want:         512,
+		},
+		{
+			name:         "non-Kepler CUDA stays at 512",
+			model:        dense,
+			effectiveCtx: 8192,
+			predicted:    3 * format.GibiByte,
+			available:    11 * format.GibiByte,
+			gpus:         []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: 8, ComputeMinor: 6, FreeMemory: 11 * format.GibiByte}},
+			completion:   true,
+			numBatchAuto: true,
+			initialBatch: 512,
+			want:         512,
+		},
+		{
+			name:         "constrained Kepler stays at 256",
+			model:        dense,
+			effectiveCtx: 8192,
+			predicted:    3 * format.GibiByte,
+			available:    7 * format.GibiByte,
+			gpus:         []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, ComputeMajor: 3, ComputeMinor: 7, FreeMemory: 7 * format.GibiByte}},
+			completion:   true,
+			numBatchAuto: true,
+			initialBatch: 256,
+			want:         256,
+		},
+		{
+			name:         "non-completion leaves NumBatch untouched",
+			model:        dense,
+			effectiveCtx: 8192,
+			predicted:    3 * format.GibiByte,
+			available:    11 * format.GibiByte,
+			gpus:         k80,
+			completion:   false,
+			numBatchAuto: true,
+			initialBatch: 0,
+			want:         0,
+		},
+		{
+			name:         "explicit num_batch is untouched",
+			model:        dense,
+			effectiveCtx: 8192,
+			predicted:    3 * format.GibiByte,
+			available:    11 * format.GibiByte,
+			gpus:         k80,
+			completion:   true,
+			numBatchAuto: false,
+			initialBatch: 1234,
+			want:         1234,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := &LlmRequest{opts: api.Options{}, numBatchAuto: tt.numBatchAuto}
+			req.opts.NumBatch = tt.initialBatch
+			req.applyAutomaticGenerationBatch(tt.model, tt.completion, tt.effectiveCtx, tt.predicted, tt.available, ml.FlashAttentionDisabled, tt.gpus)
+			require.Equal(t, tt.want, req.opts.NumBatch)
+		})
+	}
+}
+
 func TestSchedUnloadAllRunners(t *testing.T) {
 	ctx, done := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer done()
