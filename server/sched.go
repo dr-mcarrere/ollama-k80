@@ -585,7 +585,7 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 			loadGpus, launchOpts = selectLlamaServerPlacement(systemInfo, gpus, predicted, req.opts)
 			availableForBatch, _, _ := availableMemoryForPlacement(systemInfo, loadGpus, launchOpts)
 			flashAttention := llm.LlamaServerFlashAttention(loadGpus)
-			req.applyAutomaticGenerationBatch(completion, predictedCtx, predicted, availableForBatch, flashAttention, loadGpus)
+			req.applyAutomaticGenerationBatch(f, completion, predictedCtx, predicted, availableForBatch, flashAttention, loadGpus)
 			launchOpts.NumBatch = req.opts.NumBatch
 			var batchMemory uint64
 			launchOpts.NumBatch, batchMemory = llm.LlamaServerBatch(f, launchOpts, completion)
@@ -839,7 +839,7 @@ func (req *LlmRequest) reduceAutoNumCtxForLoadOOM(f *gguf.Model, numParallel int
 	predictedCtx := effectiveLlamaServerContext(req.opts.NumCtx, f, numParallel)
 	predictedVRAM := llm.PredictServerVRAM(req.model.ModelPath, f, predictedCtx)
 	available, _, _ := availableMemoryForPlacement(systemInfo, gpus, launchOpts)
-	req.applyAutomaticGenerationBatch(completion, predictedCtx, predictedVRAM, available, llm.LlamaServerFlashAttention(gpus), gpus)
+	req.applyAutomaticGenerationBatch(f, completion, predictedCtx, predictedVRAM, available, llm.LlamaServerFlashAttention(gpus), gpus)
 	newNumBatch = req.opts.NumBatch
 	return oldNumCtx, effectiveNumCtx, newNumCtx, oldNumBatch, newNumBatch, true
 }
@@ -866,12 +866,34 @@ const (
 	llamaServerGenerationBatchLargeHeadroomPercent  = 60
 )
 
-func (req *LlmRequest) applyAutomaticGenerationBatch(completion bool, effectiveCtx int, predictedVRAM, availableMemory uint64, flashAttention ml.FlashAttentionType, gpus []ml.DeviceInfo) {
+func (req *LlmRequest) applyAutomaticGenerationBatch(f *gguf.Model, completion bool, effectiveCtx int, predictedVRAM, availableMemory uint64, flashAttention ml.FlashAttentionType, gpus []ml.DeviceInfo) {
 	if !completion || !req.numBatchAuto {
 		return
 	}
 
 	req.opts.NumBatch = automaticGenerationBatch(effectiveCtx, predictedVRAM, availableMemory, flashAttention, gpus)
+	if req.opts.NumBatch < llamaServerGenerationBatchMedium && keplerMoEBatch1024(f, effectiveCtx, predictedVRAM, availableMemory, gpus) {
+		req.opts.NumBatch = llamaServerGenerationBatchMedium
+	}
+}
+
+func hasKeplerDevice(gpus []ml.DeviceInfo) bool {
+	return slices.ContainsFunc(gpus, func(gpu ml.DeviceInfo) bool {
+		return gpu.Library == "CUDA" && gpu.ComputeMajor > 0 && gpu.ComputeMajor < 5
+	})
+}
+
+// keplerMoEBatch1024 raises the automatic prefill batch to 1024 for Kepler MoE
+// models so each routed expert gets more tokens per grouped GEMM (#609, #653).
+// inkling2_loop stays at 512 because its larger batch buffer spills it from 2 dies to 3.
+func keplerMoEBatch1024(f *gguf.Model, effectiveCtx int, predictedVRAM, availableMemory uint64, gpus []ml.DeviceInfo) bool {
+	if f == nil || effectiveCtx > 16384 || !hasKeplerDevice(gpus) {
+		return false
+	}
+	if f.KV().Uint("expert_count") == 0 || f.KV().Architecture() == "inkling2_loop" {
+		return false
+	}
+	return generationBatchFits(llamaServerGenerationBatchMedium, predictedVRAM, availableMemory)
 }
 
 func automaticGenerationBatch(effectiveCtx int, predictedVRAM, availableMemory uint64, flashAttention ml.FlashAttentionType, gpus []ml.DeviceInfo) int {
@@ -1067,11 +1089,57 @@ func selectLlamaServerPlacement(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, 
 			logSelectedGPUGroup(gpus, selected)
 			return selected, launchOpts
 		}
+
+		if subset, available, ok := bestMinimalGPUSubsetFit(systemInfo, groups, predictedVRAM); ok {
+			slog.Info("selecting minimal GPU subset for llama-server model",
+				"gpu_count", len(subset),
+				"predicted", format.HumanBytes2(predictedVRAM),
+				"available", format.HumanBytes2(available))
+			logSelectedGPUGroup(gpus, subset)
+			return subset, launchOpts
+		}
 	}
 
 	selected := bestGPUGroupByAvailableMemory(systemInfo, groups)
 	logSelectedGPUGroup(gpus, selected)
 	return selected, launchOpts
+}
+
+// bestMinimalGPUSubsetFit picks the smallest multi-GPU subset (2 <= k < len(group))
+// from a GPU library group whose combined available memory fits predictedVRAM
+// within the 80% headroom bar, avoiding spreading 2-die models across all 4 dies.
+func bestMinimalGPUSubsetFit(systemInfo ml.SystemInfo, groups [][]ml.DeviceInfo, predictedVRAM uint64) (subset []ml.DeviceInfo, available uint64, ok bool) {
+	for _, group := range groups {
+		if len(group) <= 2 {
+			continue
+		}
+		ranked := append([]ml.DeviceInfo(nil), group...)
+		slices.SortStableFunc(ranked, func(a, b ml.DeviceInfo) int {
+			availA := availableMemoryForGPU(systemInfo, a)
+			availB := availableMemoryForGPU(systemInfo, b)
+			if availA > availB {
+				return -1
+			}
+			if availA < availB {
+				return 1
+			}
+			return 0
+		})
+		for k := 2; k < len(ranked); k++ {
+			cand := ranked[:k]
+			candAvail, _, _ := availableMemoryForLoad(systemInfo, cand)
+			if predictedVRAM > candAvail*80/100 {
+				continue
+			}
+			if !ok || len(cand) < len(subset) || (len(cand) == len(subset) && candAvail > available) {
+				subset = cand
+				available = candAvail
+				ok = true
+			}
+			break
+		}
+	}
+	return subset, available, ok
 }
 
 func singleLlamaServerGPUPlacement(gpu ml.DeviceInfo, opts api.Options) ([]ml.DeviceInfo, api.Options) {

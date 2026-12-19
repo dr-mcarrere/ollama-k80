@@ -87,6 +87,13 @@ const (
 
 	// mmprojOffloadHeadroom leaves 1 GiB for backend buffers beyond projector weights.
 	mmprojOffloadHeadroom = 1 << 30
+
+	// keplerFitTargetMiB is the per-die free-VRAM margin passed to llama-server --fit
+	// on Kepler (11.1 GiB Tesla K80 dies). llama-server b12973 already adds measured
+	// mtmd worst-case memory directly to the projector GPU's fit target, so adding
+	// mmprojFitTargetMiB on top double-reserves 2–3.5 GiB per die and spills 2-die
+	// models onto CUDA_Host (#680).
+	keplerFitTargetMiB = 512
 )
 
 // LlamaServerBatch resolves the batch size and extra memory allowance used
@@ -749,6 +756,15 @@ func appendMainGPUArgs(params []string, opts api.Options) []string {
 	return append(params, "--split-mode", "none", "--main-gpu", strconv.Itoa(*opts.MainGPU))
 }
 
+func hasKeplerGPU(gpus []ml.DeviceInfo) bool {
+	for _, g := range gpus {
+		if g.Library == "CUDA" && g.ComputeMajor > 0 && g.ComputeMajor < 5 {
+			return true
+		}
+	}
+	return false
+}
+
 func appendMMProjArgs(params []string, launch llamaServerLaunchConfig) []string {
 	if len(launch.projectors) == 0 {
 		return params
@@ -758,6 +774,15 @@ func appendMMProjArgs(params []string, launch llamaServerLaunchConfig) []string 
 	if disable, reason := launch.mmprojOffloadDisabled(); disable {
 		slog.Info("disabling multimodal projector offload", "reason", reason, "model", launch.modelPath, "projector", launch.projectors[0])
 		params = append(params, "--no-mmproj-offload")
+	} else if hasKeplerGPU(launch.gpus) {
+		// On Kepler (e.g. Tesla K80, FA disabled), mtmd reserves an O(N^2) F32
+		// vision attention matrix (~4.66 GiB at 1472x1472). Cap image tokens to
+		// keep the vision projector on GPU without starving LLM VRAM (#680).
+		maxTokens := "512"
+		if len(qwenVLServerArgs(launch.modelArch)) > 0 {
+			maxTokens = "1024"
+		}
+		params = append(params, "--image-max-tokens", maxTokens)
 	}
 
 	return params
@@ -804,6 +829,18 @@ func shouldDisableMMProjOffload(opts api.Options, gpus []ml.DeviceInfo, modelLay
 }
 
 func (launch llamaServerLaunchConfig) extraEnvsForStart() map[string]string {
+	if hasKeplerGPU(launch.gpus) {
+		if _, ok := launch.extraEnvs[llamaArgFitTargetEnv]; ok {
+			return launch.extraEnvs
+		}
+		if _, ok := os.LookupEnv(llamaArgFitTargetEnv); ok {
+			return launch.extraEnvs
+		}
+		envs := cloneStringMap(launch.extraEnvs)
+		envs[llamaArgFitTargetEnv] = strconv.FormatUint(keplerFitTargetMiB, 10)
+		return envs
+	}
+
 	pad, ok := launch.mmprojFitTargetMiB()
 	if !ok {
 		return launch.extraEnvs
@@ -2935,9 +2972,22 @@ func (s *llamaServerRunner) MemorySize() (total, vram uint64) {
 // This is intentionally conservative — it overestimates to avoid VRAM contention.
 func PredictServerVRAM(modelPath string, f *gguf.Model, numCtx int) uint64 {
 	weights := modelFileSize(modelPath, f)
+	if f.KV().Architecture() == "qwen4exp" {
+		// qwen4's n-gram PLE table (~13.4 GiB) stays in CPU_Mapped host RAM and
+		// never allocates VRAM; excluding it avoids placing 3-die models on 4 dies (#639).
+		if hostTable := f.Tensors().Size("per_layer_token_embd."); hostTable < weights {
+			weights -= hostTable
+		}
+	}
 
-	// KV cache: 2 (K+V) * layers * kv_heads * head_dim * context * 2 bytes (f16)
+	// KV cache: 2 (K+V) * kvLayers * kv_heads * head_dim * context * 2 bytes (f16).
+	// Hybrid recurrent models (e.g. qwen35/ornith/qwen4) only allocate KV cache on
+	// full-attention layers spaced by full_attention_interval.
 	layers := f.KV().BlockCount()
+	kvLayers := layers
+	if interval := f.KV().Uint("full_attention_interval"); interval > 1 && interval <= layers {
+		kvLayers = layers / interval
+	}
 	kvHeads := f.KV().HeadCountKVMin()
 	if kvHeads == 0 {
 		kvHeads = 1
@@ -2946,17 +2996,20 @@ func PredictServerVRAM(modelPath string, f *gguf.Model, numCtx int) uint64 {
 	if f.KV().HeadCountMax() > 0 {
 		headDim = f.KV().EmbeddingLength() / f.KV().HeadCountMax()
 	}
-	kvCache := 2 * layers * kvHeads * headDim * uint64(numCtx) * 2
+	kvCache := 2 * kvLayers * kvHeads * headDim * uint64(numCtx) * 2
 
-	// Compute-buffer (graph) headroom: inference allocates intermediate
-	// activation buffers beyond weights + KV that a static estimate cannot
-	// enumerate. Reserve a proxy graph allocation (GQA fan-out over the KV
-	// footprint, the fork's GraphSize fallback) scaled by the K80-calibrated
-	// graph safety multiplier, tunable via OLLAMA_GRAPH_SAFETY_MULTIPLIER.
+	// Compute-buffer (graph) headroom: intermediate activation buffers scale with
+	// batch size rather than large 32k+ contexts, so anchor the proxy KV footprint
+	// at 4096 tokens and scale by OLLAMA_GRAPH_SAFETY_MULTIPLIER.
 	graph := uint64(0)
 	if headDim > 0 {
+		graphCtx := uint64(numCtx)
+		if graphCtx > 4096 {
+			graphCtx = 4096
+		}
+		graphKV := 2 * kvLayers * kvHeads * headDim * graphCtx * 2
 		gqa := f.KV().HeadCountMax() / kvHeads
-		graph = uint64(float64(gqa*kvCache/6) * envconfig.GraphSafetyMultiplier())
+		graph = uint64(float64(gqa*graphKV/6) * envconfig.GraphSafetyMultiplier())
 	}
 
 	return weights + kvCache + graph
@@ -3035,6 +3088,33 @@ func deviceName(backendName string) string {
 	return backendName
 }
 
+// remapRunnerDeviceName translates a runner-local backend ordinal (e.g. "CUDA0")
+// to the corresponding host device name from s.gpus when a runner is launched
+// with a GPU subset via CUDA_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES (e.g. a
+// single-GPU runner on host CUDA1 logs "CUDA0").
+func remapRunnerDeviceName(name string, gpus []ml.DeviceInfo) string {
+	if len(gpus) == 0 {
+		return name
+	}
+	i := len(name)
+	for i > 0 && name[i-1] >= '0' && name[i-1] <= '9' {
+		i--
+	}
+	if i == len(name) || i == 0 {
+		return name
+	}
+	prefix := name[:i]
+	idx, err := strconv.Atoi(name[i:])
+	if err != nil || idx < 0 || idx >= len(gpus) {
+		return name
+	}
+	host := gpus[idx].Name
+	if strings.HasPrefix(host, prefix) {
+		return host
+	}
+	return name
+}
+
 func (w *memoryParsingWriter) Write(b []byte) (int, error) {
 	if w.runner != nil {
 		if len(b) > 0 && w.runner.loadTracking.Load() {
@@ -3046,7 +3126,7 @@ func (w *memoryParsingWriter) Write(b []byte) (int, error) {
 			defer w.runner.memoryMu.Unlock()
 
 			if match := deviceFreeRegex.FindSubmatch(b); match != nil {
-				devName := string(match[1])
+				devName := remapRunnerDeviceName(string(match[1]), w.runner.gpus)
 				if mib, err := strconv.ParseUint(string(match[2]), 10, 64); err == nil {
 					w.runner.systemFreeAtLoad[devName] = mib * 1024 * 1024
 				}
@@ -3107,7 +3187,7 @@ func (w *memoryParsingWriter) updateRunnerMemoryLocked() {
 		}
 		if isGPUBuffer(key.backend) {
 			gpu += buffer.bytes
-			name := deviceName(key.backend)
+			name := remapRunnerDeviceName(deviceName(key.backend), w.runner.gpus)
 			byDevice[name] += buffer.bytes
 			c := components[name]
 			switch key.kind {
