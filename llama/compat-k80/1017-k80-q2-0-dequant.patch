@@ -1,0 +1,83 @@
+diff --git a/ggml/src/ggml-cuda/convert.cu b/ggml/src/ggml-cuda/convert.cu
+index d24ad718b..d31ef39f1 100644
+--- a/ggml/src/ggml-cuda/convert.cu
++++ b/ggml/src/ggml-cuda/convert.cu
+@@ -198,6 +198,29 @@ static __global__ void __launch_bounds__(256) dequantize_block_q4_K_k80(const vo
+ #undef Q4_K_K80_V
+ }
+ 
++// K80 (#585): Q2_0 fast dequant: 16 threads per block (one qs byte = 4 weights per thread,
++// one float4 store), 32-thread warp handles 2 blocks, 256-thread CUDA block handles 16 blocks.
++// Values are bit-identical to dequantize_q2_0: code c in {0..3} -> (c - 1) * d in F32.
++static __global__ void __launch_bounds__(256) dequantize_block_q2_0_k80(const void * __restrict__ vx, float4 * __restrict__ yy, const int64_t nb) {
++    const int64_t i = (int64_t) blockIdx.x*16 + threadIdx.x/16;
++    if (i >= nb) {
++        return;
++    }
++    const int lane = threadIdx.x % 16;
++    const block_q2_0 * x = (const block_q2_0 *) vx + i;
++    const float d = __half2float(__ushort_as_half(__ldg((const uint16_t *) x)));
++    const uint32_t q = __ldg((const uint8_t *) x->qs + lane);
++    // bytes: c0, c2, 0, 0 and c1, c3, 0, 0 from the byte's four 2-bit codes
++    const uint32_t e = __byte_perm(0x03020100u, 0x03020100u, q);
++    const uint32_t o = __byte_perm(0x03020100u, 0x03020100u, q >> 2);
++    // byte k of w placed in the mantissa of 2^23 by one PRMT; subtracting 2^23+1 yields (c - 1) exactly
++#define Q2_0_K80_V(w, k) (__int_as_float(__byte_perm(w, 0x4B000000u, 0x7440 + k)) - 8388609.0f)
++    yy[i*16 + lane] = make_float4(
++        Q2_0_K80_V(e, 0)*d, Q2_0_K80_V(o, 0)*d,
++        Q2_0_K80_V(e, 1)*d, Q2_0_K80_V(o, 1)*d);
++#undef Q2_0_K80_V
++}
++
+ template<typename dst_t>
+ static __global__ void dequantize_block_q5_K(const void * __restrict__ vx, dst_t * __restrict__ yy) {
+     const int64_t i = blockIdx.x;
+@@ -372,6 +395,15 @@ void dequantize_row_q4_K_k80_cuda(const void * vx, float * y, const int64_t k, c
+     dequantize_block_q4_K_k80<<<(nb + 7)/8, 256, 0, stream>>>(vx, (float4 *) y, nb);
+ }
+ 
++void dequantize_row_q2_0_k80_cuda(const void * vx, float * y, const int64_t k, cudaStream_t stream) {
++    GGML_ASSERT(k % QK2_0 == 0);
++    const int64_t nb = k / QK2_0;
++    if (nb == 0) {
++        return;
++    }
++    dequantize_block_q2_0_k80<<<(nb + 15)/16, 256, 0, stream>>>(vx, (float4 *) y, nb);
++}
++
+ template<typename dst_t>
+ static void dequantize_row_q5_K_cuda(const void * vx, dst_t * y, const int64_t k, cudaStream_t stream) {
+     const int nb = k / QK_K;
+diff --git a/ggml/src/ggml-cuda/convert.cuh b/ggml/src/ggml-cuda/convert.cuh
+index a6c935d95..6400b3db9 100644
+--- a/ggml/src/ggml-cuda/convert.cuh
++++ b/ggml/src/ggml-cuda/convert.cuh
+@@ -19,6 +19,9 @@ to_fp32_cuda_t ggml_get_to_fp32_cuda(ggml_type type);
+ // K80 (#585): q4_K to FP32 at the read ceiling, for the cuBLAS SGEMM path
+ void dequantize_row_q4_K_k80_cuda(const void * vx, float * y, int64_t k, cudaStream_t stream);
+ 
++// K80 (#585): Q2_0 to FP32 for the cuBLAS SGEMM path (bit-identical to dequantize_q2_0)
++void dequantize_row_q2_0_k80_cuda(const void * vx, float * y, int64_t k, cudaStream_t stream);
++
+ // TODO more general support for non-contiguous inputs
+ 
+ template<typename T>
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index a9ddebc69..50899ffa2 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1976,8 +1976,12 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
+             auto convert_func = traits::convert(src0->type);
+             // K80 (#585): ggml's q4_K dequantize reads at under half the K80's ceiling
+             if constexpr (compute_type == GGML_TYPE_F32) {
+-                if (GGML_CUDA_CC_IS_NVIDIA(cublas_cc) && cublas_cc < 500 && src0->type == GGML_TYPE_Q4_K) {
+-                    convert_func = dequantize_row_q4_K_k80_cuda;
++                if (GGML_CUDA_CC_IS_NVIDIA(cublas_cc) && cublas_cc < 500) {
++                    if (src0->type == GGML_TYPE_Q4_K) {
++                        convert_func = dequantize_row_q4_K_k80_cuda;
++                    } else if (src0->type == GGML_TYPE_Q2_0) {
++                        convert_func = dequantize_row_q2_0_k80_cuda;
++                    }
+                 }
+             }
+             GGML_ASSERT(convert_func != nullptr);
