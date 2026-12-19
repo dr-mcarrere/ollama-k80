@@ -5,6 +5,21 @@
 **Scope:** `ollama37`, `llama-cpp-kepler-k80-nc-dequantize`, `ollama-legacy-gpu`, `llamacpp-kepler`, `llama-k80`, `Pantheon`
 **Status:** research-only audit. No source file was modified except this report.
 
+> **Post-audit status (2026-12-19).** The audited line was consolidated into
+> `main`: `main` now runs the upstream v0.40.21 / llama.cpp b12973 engine with
+> the fork overlay (see `docs/upstream-sync.md`, "Current state"). Against the
+> roadmap below: **1014 is documented and integrated** (README Patches table,
+> Phase 2 findings §8 — closing executive-summary item 5); **1001's
+> `k80_fill_prev` race (D2) is fixed** by the mutex from the official
+> upstream-reference line; **A1 (single-GPU VRAM mis-accounting) is fixed** by
+> `remapRunnerDeviceName`; the official reference additions **1015 (launch
+> count) and 1016 (IQ4_NL + `_ny` 5-8 tokens)** and its **Kepler Go tuning**
+> are ported, with the launch-count CI restored. Still open: the P0 nc-dequant
+> gap (exec item 2), the sampling port (exec item 3), the 1001/1002 isolated
+> measurements (exec item 4), the wide-KVQ head-to-head vs 1008 (exec item 6)
+> and the CUDA 11.8 experiment (exec item 10). The historical findings below
+> are unchanged.
+
 ---
 
 ## 0. Executive summary

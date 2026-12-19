@@ -8,6 +8,61 @@ dedicated branch, without ever touching `main` until the gates pass.
 This document is the procedure. The K80 *porting* rules — never bend the builder, benchmark
 every ported optimization — live in [porting-k80.md](./porting-k80.md).
 
+## Current state — consolidated 2026-12-19
+
+`main` **is** the upstream v0.40.21 / llama.cpp `b12973` engine line plus the fork overlay
+below. The historical `sync/upstream-*` branches (including `sync/upstream-v0.40.21-k80`,
+merged into `main` on 2026-12-19 as a real merge, first parent the v2.3.9 fork lineage with
+its audit doc, second parent the validated sync tip `07e0f0735`) are kept for reference only —
+do not cut new work from them. The official upstream-reference line
+(`origin/ref/upstream-k80`, `e5c14f614`) has been incorporated: patch 1001 now carries its
+mutex fix, patches 1015/1016 and the launch-count CI come from it, and its Kepler Go tuning
+(default ctx 4096 without FA, `disableDefaultDraft`, 512 MiB `--fit` target, MoE batch 1024,
+minimal GPU-subset placement, 15 s discovery timeout, `remapRunnerDeviceName`) is merged into
+the fork Go semantics.
+
+### The fork overlay
+
+Everything fork-owned lives in these places; everything else is upstream v0.40.21 untouched.
+When updating, touch only this list:
+
+**llama.cpp — patches only** (no direct edits to fetched sources):
+
+- `llama/compat-k80/` — the numbered patch series **1000–1016**, applied **after**
+  upstream's `llama/compat/` by the FetchContent `PATCH_COMMAND` chain.
+  `llama/compat-k80/README.md` is the manifest (one row per patch).
+- `llama/server/CMakeLists.txt`, `llama/server/CMakePresets.json` — the compat-k80 apply
+  hook and the `llama_cuda_v11_linux` preset (CUDA 11.4, `sm_37`–`sm_86` CUBIN).
+
+**Go-level K80 semantics:**
+
+- `envconfig/config.go` — `OLLAMA_GRAPH_SAFETY_MULTIPLIER`, `OLLAMA_KV_CACHE_TYPE`
+- `llm/llama_server.go` (+`_test.go`) — `LlamaServerFlashAttention` hardware gate,
+  `PredictServerVRAM` graph headroom / hybrid KV / qwen4exp PLE exclusion,
+  `keplerFitTargetMiB` `--fit` target, `--image-max-tokens` vision cap,
+  per-device VRAM component parsing, `remapRunnerDeviceName`
+- `ml/device.go` (+`_test.go`) — CUDA 11.4 FA support (Volta-only, #385)
+- `server/metrics.go` (+`_test.go`) — `GET /api/metrics`
+- `server/sched.go` (+`_test.go`) — `serverMetrics` counters, `keplerMoEBatch1024`,
+  `hasKeplerDevice`, `bestMinimalGPUSubsetFit`, `applyAutomaticGenerationBatch`
+- `server/routes.go` (+`routes_options_test.go`) — `/api/metrics` route,
+  `disableDefaultDraft` (Kepler), default ctx 4096 when the GPUs cannot run FA
+- `discover/runner.go` — 15 s bootstrap/refresh timeout (multi-die Kepler)
+- `template/template.go`, `template/functiongemma.{gotmpl,json}` (+testdata)
+- `tools/tools.go` (+`_test.go`)
+
+**Build / docker / CI / docs:**
+
+- `build-local.sh`, `docker/` (Makefile, compose files, runtime + builder Dockerfiles,
+  `.env.example`)
+- `.github/workflows/` (`pipeline`, `test-canary`, `test-launches`, `test-models`,
+  `test-throughput`, `test-mcp`, `pr-check`, …), `.github/actions/` (`identify-host`,
+  `setup-tests`), `cicd/` (runner scripts, `tests/`, launch-count baseline
+  `cicd/tests/launches.json`)
+- fork docs: `docs/k80-*.md`, `docs/porting-k80.md`, `docs/upstream-sync-delta-*.md`,
+  `docs/qwen4-k80-runbook.md`, `docs/server-log-metrics.md`, `LLAMA_CPP_VERSION`,
+  the `README.md` K80 sections, `archive/` (retired v1 test framework)
+
 ## 0. Ground rules
 
 - **Target an immutable tag**, never upstream `main`. Record its SHA.
@@ -169,3 +224,38 @@ exist because of them.
 PR the sync branch into `main` (merge commit, keep history), tag `v2.4.0`, update
 `.env.example`/docs, and rehearse the rollback: redeploy the previous release image,
 judge pin unchanged.
+
+## 9. Updating the consolidated `main` to a newer upstream tag
+
+Since the 2026-12-19 consolidation, `main` rides the upstream engine line directly; the
+`sync/upstream-*` branch dance (§1–§8) is the historical procedure. For a new upstream tag
+(e.g. `v0.40.22` / a newer llama.cpp), the overlay above is what gets re-landed:
+
+```sh
+git fetch upstream --tags
+git switch -c sync/upstream-v<tag> main
+git merge --no-ff upstream/v<tag>      # resolve per the §3 table: take upstream, keep fork overlay
+```
+
+1. **Re-pin the engine:** update `LLAMA_CPP_VERSION` to the tag's llama.cpp ref.
+2. **Re-audit the patch chain** with the scratch-tree loop (§5, "Adding a patch"):
+   fresh clone at the pinned ref → apply `llama/compat/*.patch` then
+   `llama/compat-k80/[0-9]*.patch` in numeric order (`git apply --check` per patch,
+   strict pre-image match) → rebase any patch whose pre-image drifted (keep the series
+   green: a patch that no longer applies means upstream absorbed or moved the code —
+   classify it, drop it if absorbed, rebase otherwise). Walk the
+   §5 "Pre-Volta constraints" checklist against the new llama.cpp window.
+3. **Re-apply the Go overlay** one commit per area (§4): re-land the fork behaviours
+   listed in "The fork overlay" onto the new `llm/`, `server/`, `discover/`, `ml/`,
+   `envconfig/`, `template/`, `tools/` files, preserving both the fork semantics and
+   any upstream behaviour that the overlay must coexist with. If
+   `origin/ref/upstream-k80` (or its successor) has moved, take its K80 tuning
+   delta first and reconcile — it tracks the same engine line.
+4. **Gates:** `go build ./... && go vet ./... && go test ./...` (excluding
+   `mlx`/`mlxrunner` on Linux); then the §7 gates — local image + smoke matrix,
+   sm37 CI canary, full pipeline, and `test-backend-ops` on the K80
+   (MUL_MAT correctness bar). The launch-count gate (`test-launches.yml`) fails any
+   model whose GPU launch count grew: if a legitimate edit changes counts, update
+   `cicd/tests/launches.json` with the new baseline and say why in the commit.
+5. **Land:** merge the sync branch into `main` (keep history), keep the old
+   `sync/upstream-*` branches as history.

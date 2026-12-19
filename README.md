@@ -6,12 +6,15 @@
 3.7 — so a 2014-era K80 can serve today's models (Gemma, Qwen, DeepSeek, and more)
 long after upstream dropped Kepler support.
 
-**Upstream sync v0.40.21.** The latest sync line, `sync/upstream-v0.40.21`,
-merges upstream tag `v0.40.21` (llama.cpp `b12973`) — the first upstream line
-that runs `qwen4` (pre-tokenizer + renderer/parser) — with every K80 semantic
-re-applied on top of the v0.40.16 line. See
-[Upstream sync v0.40.21](#upstream-sync-v04021) (and the v0.40.16 section below
-for the previous line).
+**Upstream sync v0.40.21.** This line merges upstream tag `v0.40.21`
+(llama.cpp `b12973`) — the first upstream line that runs `qwen4`
+(pre-tokenizer + renderer/parser) — with every K80 semantic re-applied on top
+of the v0.40.16 line. **Consolidated into `main` on 2026-12-19**: `main` is
+now the v0.40.21 engine line plus the fork overlay (K80 patch series
+1000–1016, Go K80 semantics incl. the official upstream-reference tuning,
+build/CI/docs); the `sync/upstream-*` branches are historical. See
+[Upstream sync v0.40.21](#upstream-sync-v04021) (and the v0.40.16 section
+below for the previous line).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docker image](https://img.shields.io/docker/v/dogkeeper886/ollama37?label=docker%20hub&sort=semver)](https://hub.docker.com/r/dogkeeper886/ollama37)
@@ -239,6 +242,15 @@ canary → models → throughput → mcp) on the sm37 runner, and the
 judge pin is unchanged.
 
 ## Upstream sync v0.40.21
+
+> **Consolidated into `main` (2026-12-19).** `main` now carries this line:
+> upstream v0.40.21 / llama.cpp b12973 + the fork overlay — the
+> `llama/compat-k80/` series **1000–1016** (1015/1016 and the 1001 mutex fix
+> from the official upstream-reference line, `origin/ref/upstream-k80`
+> `e5c14f614`), the fork Go K80 semantics plus the official Kepler Go tuning,
+> and the launch-count CI. The `sync/upstream-v0.40.21*` branches remain as
+> history. Overlay map and the update workflow for the next upstream tag:
+> [`docs/upstream-sync.md`](docs/upstream-sync.md) ("Current state", §9).
 
 The `sync/upstream-v0.40.21` branch merges upstream tag **`v0.40.21`**
 (`e0e730131`, llama.cpp **`b12973`**) on top of the v0.40.16 line. 80 commits /

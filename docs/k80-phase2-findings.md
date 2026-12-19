@@ -6,6 +6,18 @@ continuation plan: the six deferred K80 perf kernels ported from the fork's
 main tree onto the b12973 pin as compat-k80 patches, with gates, the two
 defects found, and the artifacts.
 
+> **Post-Phase 2A status (2026-12-19).** This record stops at 1013; the
+> series has since grown to 1000–1016 and is consolidated on `main`. 1014
+> (VMAD dp4a fallback) closed the doc gap: Q4_0 decode 10.00 → 12.12 tok/s
+> (+21.15%), Q4_K_M control and prefill neutral, 603/603 `test-backend-ops`,
+> 48 `VMAD.S8.S8` in the sm_37 SASS — see §8. 1001's `k80_fill_prev` race
+> (§4.2) is fixed by a mutex in the official upstream-reference patch; 1015
+> (launch count) and 1016 (IQ4_NL + `_ny` 5-8 tokens) came from the same
+> official line. The chain `001 + 1000..1016` was re-verified to apply
+> cleanly on a fresh b12973 clone. Details: llama/compat-k80/README.md
+> ("Consolidation 2026-12-19") and docs/k80-optimization-audit-2026-12-18.md
+> (post-audit status).
+
 ## 1. Scope
 
 Phase 2A of the K80 continuation plan
@@ -220,3 +232,29 @@ libstdc++ lacks `std::filesystem` → link with
    decode gains).
 4. bonsai-2:4b/9b re-measure on the v0.40.21 line if requested (not in any
    store currently).
+
+## 8. 1014 record and consolidation (2026-12-19)
+
+**1014 `vmad-dp4a-fallback`.** `ggml_cuda_dp4a` for `__CUDA_ARCH__ < 500`:
+four `vmad.s32.s32.s32` instructions replace the int8 byte loop (Kepler's
+video instruction VMAD multiplies and adds one sign-extended byte per
+operand natively). This was already integrated at the branch tip when Phase
+2A was written but was not documented here — the Phase 0/1 evidence:
+Q4_0 decode **10.00 → 12.12 tok/s (+21.15%)** with the Q4_K_M control and
+prefill neutral, **603/603** `test-backend-ops`, and the sm_37 SASS of the
+candidate Q4_0 kernel byte-identical to the Phase 2A-B tested kernel
+(48 `VMAD.S8.S8`, SHA-256 `471729c7…e12cb`).
+
+**1015 / 1016 (official reference line).** Taken as-is from
+`origin/ref/upstream-k80` (`e5c14f614`): 1015 adds the
+`GGML_CUDA_LAUNCH_COUNT` probe (backed by the `cicd` launch-count gate,
+`.github/workflows/test-launches.yml`), 1016 extends the K80 decode kernels
+with IQ4_NL support and the `_ny` 2-8-token path. No K80 runtime change when
+1015's env var is unset.
+
+**Consolidation into `main` (2026-12-19).** The v0.40.21 K80 line is now
+`main` itself (merge of `main` v2.3.9-lineage + `sync/upstream-v0.40.21-k80`
+`07e0f0735`), carrying 1000–1016, the fork Go K80 semantics plus the
+official ref Go tuning, and the launch-count CI. Status of §7 open items:
+item 2 (1001 race) is resolved by the official mutex fix; item 1 (upstream
+issue text) and item 3 (byte-identity clause) stand as written.

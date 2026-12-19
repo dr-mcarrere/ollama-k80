@@ -28,10 +28,15 @@ CMake-gated off and filed as an issue, keeping the K80 build green.
 | 1011 | `1011-dequantize-q4k-k80.patch` | #585 | `dequantize_block_q4_K_k80` (one-PRMT-per-value row dequant) + its selection in the F32 cuBLAS prefill path (`ggml_cuda_mul_mat_cublas_impl<GGML_TYPE_F32>` branch) |
 | 1012 | `1012-fattn-k80-prefill.patch` | #385 line | K80 dense-prefill FA dispatch: WMMA-F16 selection branch + launch case + `BEST_FATTN_KERNEL_WMMA_F16` enum + alloc-size case; self-sufficient (forward-declares the WMMA entry so numeric apply order holds; 1013 swaps the decl for the header include) |
 | 1013 | `1013-fattn-wmma-f16.patch` | #385 line | Volta WMMA FA kernel `fattn-wmma-f16.cu/.cuh` (677+51 lines) restored onto b12973's restructured `fattn_kernel_t` ABI; `GGML_PREC_DEFAULT`→`GGML_PREC_UNDEFINED` (b12973 rename); gate = exactly-Volta (`ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_VOLTA`) — inert on K80 (sm_37) by design, restores FA speed on sm_70 cards in the 470 datacenter sweep |
+| 1014 | `1014-vmad-dp4a-fallback.patch` | #522 | `ggml_cuda_dp4a`: for `__CUDA_ARCH__ < 500` (Kepler) four `vmad.s32.s32.s32` instructions replace the int8 byte loop (Kepler's video instruction VMAD multiplies and adds one sign-extended byte per operand natively). Q4_0 decode 10.00 → 12.12 t/s (+21.15%), Q4_K_M control and prefill neutral, 603/603 `test-backend-ops`, 48 `VMAD.S8.S8` in the sm_37 SASS (byte-identical to the Phase 2A-B tested kernel, SHA-256 `471729c7…e12cb`) |
+| 1015 | `1015-cuda-launch-count.patch` | #660 | With `GGML_CUDA_LAUNCH_COUNT=<file>` set, ggml-cuda writes the number of dispatched GPU launches to that file (a fused group counts once, a CUDA graph replay counts as the launches it captured); unset, nothing is counted. Backs the `cicd` launch-count gate that fails a model whose count grew, catching edits that turn a fusion off. No runtime behaviour change when unset |
+| 1016 | `1016-k80-iq4nl-and-fp32-5to8.patch` | #609 line | Extends the K80 decode kernels of 1008/1009: `IQ4_NL` support (`mmvq_k80_iq4_nl` dense mat-vec + `mmid_k80_raw<IQ4_NL>` MoE mat-vec with the `k80_iq4nl_lookup4` nibble-slice decode) and the `_ny` path widened from 2-4 to 2-8 tokens (5-8 inputs split 4 + rest, or 3 + 2, so no launch gets a single input) |
 
-The perf kernels (1008-1011) and the FA dispatch/WMMA port (1012-1013) are
-now patches — see the Patches table. Verification: 2026-12-06, see
-docs/k80-phase2-findings.md.
+The perf kernels (1008-1011), the FA dispatch/WMMA port (1012-1013), the VMAD
+dp4a fallback (1014), the launch-count probe (1015) and the IQ4_NL/_ny
+extension (1016) are all patches — see the Patches table. Verification:
+2026-12-06, see docs/k80-phase2-findings.md; 2026-12-19 consolidation, see
+below.
 
 ## Absorbed upstream / obsolete under the llama-server engine (do NOT port)
 
@@ -64,18 +69,18 @@ docs/k80-phase2-findings.md.
 
 ## Known limitations (accepted)
 
-- **1001 host flag across two devices.** `k80_fill_prev` is a plain static
-  pointer read/written from `graph_compute`; two K80 dies computing at the
-  same time race on it. Benign in practice (one store per launch, the value
-  is a context that outlives the call) and inherited from the fork-era patch;
-  an atomic would remove the formal UB but is not worth re-generating a
-  runtime-verified patch for. Revisit if a TSan-style audit lands here.
-  2026-12-06 harness evidence: `test-backend-ops -j>1` (multi-context per
-  die) exposed the `k80_fill_prev` teardown race as a silent segfault at
-  worker destruction — 2 of 2 multi-worker runs died mid-run, while the same
-  in-flight cases pass serially. Production config (one context per die,
-  sequential teardown) is unaffected; a per-device slot (or mutex) fix is
-  recommended before anyone runs multi-context workloads on one die.
+- **1001 host flag across two devices — FIXED 2026-12-19.** `k80_fill_prev`
+  was a plain static pointer read/written from `graph_compute`; two K80 dies
+  computing at the same time raced on it (formal UB; 2026-12-06 harness
+  evidence: `test-backend-ops -j>1`, multi-context per die, exposed the
+  teardown race as a silent segfault at worker destruction — 2 of 2
+  multi-worker runs died mid-run, while the same in-flight cases pass
+  serially). The official upstream-reference series
+  (`origin/ref/upstream-k80`) closed it: `1001-k80-clock-pinning.patch` now
+  guards `k80_fill_prev` with a `static std::mutex` in
+  `ggml_cuda_k80_clock_fill`/`ggml_cuda_k80_clock_free`. The patch was
+  updated in place (2026-12-19, see the consolidation note below); the
+  historical evidence above is kept for the record.
 - **1005 ignores `GGML_CUDA_CUBLAS_COMPUTE_TYPE` on pre-Volta.** The pin is a
   hardware-safety guard (BF16 GEMM needs cc >= 8.0), so it deliberately wins
   over the debug override. Set `GGML_CUDA_CUBLAS_COMPUTE_TYPE` on Volta+ only.
@@ -172,6 +177,23 @@ q4_K/q5_K/q6_K/q8_0/f16, MUL_MAT + MUL_MAT_ID). Runtime A/B vs the unpatched
 sync line: ornith-1.5:9b decode 14.88 vs 7.48 t/s (1.99x) and
 Mellum2.1-12B-A2.5B (Instruct Q4_K_M) decode 29.63 vs 13.01 t/s (2.28x) /
 prefill 165.0 vs 110.5 t/s (1.49x). Full record: docs/k80-phase2-findings.md.
+
+Consolidation 2026-12-19 against **b12973** (into `main`): the series is now
+1000–1016. 1014 was documented and re-verified (SASS byte-identity to the
+Phase 2A-B tested Q4_0 kernel, 603/603 `test-backend-ops`); 1015 and 1016
+came from the official upstream-reference line (`origin/ref/upstream-k80`
+`e5c14f614`, series introduced in its migration commit `71d5d7e73`), and
+1001 was updated in place with the mutex fix from the same line. The full
+chain `llama/compat/001 (v0.40.21 version) + 1000..1016` was re-verified on
+2026-12-19 to apply **cleanly, no rebase** (cumulative `git apply --check`
+then applied, strict pre-image match) on a fresh b12973 clone
+(`/home/mcarrere/scratch-llama-verify-consolidation`). Patches 1000–1014 are
+byte-identical to the 2026-12-06 verified set except 1001 (mutex only);
+1015/1016 are the official reference versions as-is. The Go-side K80 tuning
+that accompanies 1015 (`GGML_CUDA_LAUNCH_COUNT` CI) and the official Kepler
+tuning (ctx default, drafting, fit margin, MoE batch, minimal-subset
+placement) is on `main` in `llm/llama_server.go` / `server/` — see
+docs/upstream-sync.md.
 
 Audit of every cuBLAS call site against pre-Volta (cc 3.7): `mul_mat_cublas`
 covered by 1000 + 1005; `conv2d`/`conv3d` never take the cuBLAS path on K80
