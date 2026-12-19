@@ -17,8 +17,20 @@
 > are ported, with the launch-count CI restored. Still open: the P0 nc-dequant
 > gap (exec item 2), the sampling port (exec item 3), the 1001/1002 isolated
 > measurements (exec item 4), the wide-KVQ head-to-head vs 1008 (exec item 6)
-> and the CUDA 11.8 experiment (exec item 10). The historical findings below
-> are unchanged.
+ > and the CUDA 11.8 experiment (exec item 10). The historical findings below
+ > are unchanged.
+ >
+ > **Q2_0 / Bonsai-2 9B follow-up (2026-12-19).** Two further patches were
+ > added to the compat-k80 series (now 1000–1018): **1017 (K80 Q2_0 fast
+ > dequant, +5.15% prefill)** and **1018 (K80 Q2_0 MMVQ decode, +13.46%
+ > decode, 16.35 t/s)**. The Go `keplerDenseBatch` rule promotes the
+ > dense-Kepler automatic prefill batch 512 → 1024/2048 when VRAM fits:
+ > final Bonsai-2 9B 8k E2E (Go + 1017 + 1018) 88.50 → 102.39 t/s prefill
+ > (+15.69%), 14.28 → 16.17 t/s decode (+13.24%), wall 86.39 → 74.85 s
+ > (-13.36%); the ornith-1.5:9b dense control gained +14.48% prefill with
+ > flat decode. The Wave D fused Q2_0 × F32 prefill prototype was negative
+ > (0.36–0.75 TFLOPS vs cuBLAS 1.48–1.75), so no 1019 patch was filed; the
+ > P0 nc-dequant gap and the other previously-open items remain open.
 
 ---
 
