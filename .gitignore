@@ -18,6 +18,9 @@ llama/vendor
 /ollama
 docker/output/
 tests/node_modules/
-.sessions/
+integration/testdata/models/
 
 # Vitest reporter output (junit.xml), written per run.
+
+# Kilo agent workspace (per-session plans, A/B scratch, logs)
+.kilo/

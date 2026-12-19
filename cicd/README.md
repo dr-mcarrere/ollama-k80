@@ -11,8 +11,6 @@ Before an image ships, CI answers one question: does this build still produce la
 | Tests | three scripts, `cicd/tests/` | a prompt name × a model list, nothing else |
 | Workflow | GitHub Actions, `.github/workflows/` | wiring only |
 
-`cicd/scripts/scrub-session-log.sh` isn't part of a run: it masks a Claude Code session log before it is kept in `.sessions/` (#532).
-
 Setup is shell, not tests: it leaves a usable image and a healthy server, or fails the job, and adds nothing to a test count.
 
 ## Every reply is checked and judged
@@ -31,7 +29,7 @@ runTest('models', body)
 - `lib/ollama.ts` is the only code that talks to Ollama. `generate` (and `converse`, the same with a tool menu) is the only way to get model text, and it refuses outside `runTest`.
 - `lib/check.ts`: the reply has text, is not a loop, holds what the prompt planted, and is not a refusal.
 - `lib/judge.ts`: Claude Code on Ollama (`JUDGE_BASE_URL`, `JUDGE_MODEL`), in an empty working directory, one fresh session per question. The answer must open with yes or no; anything else is an abstain, and an abstain fails.
-- The judge has its own server, so no build moves it (#597). `judge-up.sh` runs the digest-pinned `JUDGE_IMAGE` from the `cicd-1` GitHub environment as `ollama37-judge` on `:11435`, with the host's model store mounted read-only and pruning off, and fails unless `ornith-1.5:9b` is the pinned digest. The host's own server, a systemd unit or a bare binary, never judges, and it gets the GPU back after the last verdict.
+- The judge has its own server, so no build moves it (#597). `judge-up.sh` runs `dogkeeper886/ollama37:v2.3.4`, pinned by digest, as `ollama37-judge` on `:11435`, with the host's model store mounted read-only and pruning off, and fails unless `ornith-1.5:9b` is the pinned digest. The host's own server, a systemd unit or a bare binary, never judges, and it gets the GPU back after the last verdict.
 
 ## One file for every prompt and judge question
 
@@ -52,7 +50,6 @@ From `cicd/tests/` after `npm ci`:
 npx tsx models.ts --models "gemma3:4b"                  # one model = an inference test
 npx tsx throughput.ts --models "gemma3:4b" [--prompt farewell-summary]
 npx tsx mcp.ts --models "qwen3.8:27b"
-npx tsx launches.ts --models "gemma3:4b" [--update]       # needs ../scripts/launch-count.sh on; no judge
 ../scripts/canary.sh                                    # the judge still catches garbage
 ../scripts/check-structure.sh                           # the structure still holds
 ```
@@ -64,12 +61,12 @@ In CI:
 | Workflow | What it runs |
 |---|---|
 | `pipeline.yml` (Build + Test Pipeline) | build → deploy → canary → models, each only after the one before passed |
-| `build.yml` (Build) | toolchain check; with `build_image`, compile, retag, and remove the build cache it wrote and the image it replaced |
+| `build.yml` (Build) | toolchain check; with `build_image`, compile and retag |
 | `deploy.yml` (Deploy) | GPU hand-over, container up, health checks, GPU back |
 | `test-canary.yml` (Canary) | the judge still catches garbage |
 | `test-models.yml` (Models) | every model; one model is an inference test |
-| `test-launches.yml` (Launches) | GPU launches per decoded token against `launches.json`, on the K80 only |
-| `test-throughput.yml`, `test-mcp.yml`, `test-launches.yml` | run on their own, outside the pipeline |
+| `test-throughput.yml`, `test-mcp.yml` | run on their own, outside the pipeline |
+| `pr-check.yml` | typecheck and the structure check, on every pull request |
 
 ## The host decides the server under test
 
@@ -79,10 +76,9 @@ Each runner's `.env` (in the runner's folder, e.g. `~/actions-runner/.env`; temp
 |---|---|
 | `OLLAMA37_SERVICE`, `OLLAMA37_YIELD_SERVICE` | the GPU hand-over; unset = test whatever serves `OLLAMA_HOST` |
 | `OLLAMA37_CONTAINER` (default `ollama37`) | `deploy.sh`, VRAM attribution |
-| `OLLAMA37_ROOT` (default: two levels above the script) | `deploy.sh`, `gpu-yield.sh`: the repo root that holds `docker/` |
-| `OLLAMA37_COMPOSE_FALLBACK` (`1`) | `gpu-yield.sh`: on a host with no `OLLAMA37_SERVICE`, start the container with docker compose |
-| `OLLAMA37_DIE_MIB` (default 11441) | `models.ts`: one die's memory, for the VRAM check |
 | `OLLAMA37_MODELS_DIR` | the model store the CI container and the judge mount |
 | `OLLAMA_HOST` (default `http://localhost:11434`) | everything |
 | `OLLAMA37_MODELS`, `OLLAMA37_THROUGHPUT_MODELS`, `OLLAMA37_MCP_MODELS` | the model list when `--models` is not given |
 | `MCP_COMMAND`, `MCP_ARGS`, `MCP_ENV` | the MCP server under test (default testlink-mcp) |
+
+The previous harness, and the report sweep that regenerated `docs/reports`, are in [`archive/v2-test-framework/`](../archive/v2-test-framework/).

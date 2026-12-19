@@ -78,9 +78,7 @@ export async function ensureModel(model: string): Promise<'present' | 'pulled'> 
 /** Percent of the loaded model resident in VRAM, per /api/ps; 0 when it is not loaded. */
 export async function offload(model: string): Promise<number> {
   const { models } = await client.ps();
-  // /api/ps names every model with its tag (server/modelpath.go), so a name without one means :latest (#658).
-  const name = model.includes(':', model.lastIndexOf('/') + 1) ? model : `${model}:latest`;
-  const m = models.find((x) => x.name === name || x.model === name);
+  const m = models.find((x) => x.name === model || x.model === model);
   return m && m.size ? Math.round((m.size_vram / m.size) * 100) : 0;
 }
 
@@ -92,20 +90,6 @@ export async function offload(model: string): Promise<number> {
 export async function load(model: string, name: string, opts: GenerateOptions = {}): Promise<void> {
   const options = { ...prompt(name).options, ...(opts.options ?? {}) };
   await withLoadRetry(() => client.generate({ model, prompt: '', stream: false, options }));
-}
-
-/** Load the weights at the server's default window, with only `options` set. */
-export async function loadDefault(model: string, options: GenerateOptions['options'] = {}): Promise<void> {
-  await withLoadRetry(() => client.generate({ model, prompt: '', stream: false, options }));
-}
-
-/**
- * A raw greedy request for numPredict tokens that returns only how many it decoded, no text,
- * for a test that counts what the server does rather than what the model says (launches.ts).
- */
-export async function countedRequest(model: string, prompt: string, numPredict: number): Promise<number> {
-  const r = await client.generate({ model, prompt, raw: true, stream: false, options: { temperature: 0, top_k: 1, seed: 1, num_predict: numPredict } });
-  return r.eval_count;
 }
 
 /** Release the weights. */
