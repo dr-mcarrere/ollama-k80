@@ -184,8 +184,11 @@ upstream Ollama tag and `<series>` is the highest K80 compat patch applied
 build's commit/image. Legacy image names are preserved and mapped below; dates
 are build dates, not part of the version. Legacy labels from earlier docs
 ("Phase 1 candidate", "v0.40.21-HPC", "Dec-5 build") map to these IDs.
-The branch taxonomy and all release snapshots (including the intermediate
-`1016`/`1018` builds) are in [`docs/branching.md`](docs/branching.md).
+The current binary/API version is `2.4.0-k80.1020` (`ollama --version` and
+`/api/version`); unsuffixed `vX.Y.Z` releases are reserved for the official
+`dogkeeper886/ollama37` repository. The branch taxonomy and all release
+snapshots (including the intermediate `1016`/`1018` builds) are in
+[`docs/branching.md`](docs/branching.md).
 
 | Version | Branch | Build ID / legacy image | Engine / patch series | Used in |
 |---|---|---|---|---|

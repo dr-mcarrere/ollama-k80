@@ -23,6 +23,21 @@ Do not encode dates or build IDs in branch names; dates and commits belong in
 the version legend and build records. Use slashes for grouping, lowercase for
 the rest.
 
+## Release identity
+
+- Official `dogkeeper886/ollama37` releases use unsuffixed `vX.Y.Z` tags
+  (latest official: `v2.3.9`). Reserve those numbers for the official
+  repository.
+- This fork's binary/API version uses `<release>-k80.<series>`; the current
+  build reports **`2.4.0-k80.1020`** in `ollama --version` and
+  `/api/version`.
+- The Docker/build identity is `v<upstream>-k80.<series>`
+  (`v0.40.21-k80.1020`); the source snapshot is
+  `release/v0.40.21-k80.1020`.
+- If the official maintainer publishes a `v2.4.0`, the next fork build must
+  not reuse that bare tag: merge their release and bump the fork suffix
+  (`v2.4.1-k80.<series>`), or rebase onto their tag with a new suffix.
+
 ## Release snapshots currently published on the fork
 
 | Branch | Canonical version | Commit | Notes |
@@ -33,7 +48,7 @@ the rest.
 | `release/v0.40.21-k80.1014` | `v0.40.21-k80.1014` | `07e0f0735` | Dec-13 Track A candidate |
 | `release/v0.40.21-k80.1016` | `v0.40.21-k80.1016` | `6a7d125d8` | Consolidated `main` baseline |
 | `release/v0.40.21-k80.1018` | `v0.40.21-k80.1018` | `52431932e` | 1017/1018 + Go `keplerDenseBatch` starting point |
-| `release/v0.40.21-k80.1020` | `v0.40.21-k80.1020` | `0513aa412` | Current HPC series (1019/1020 + docs) |
+| `release/v0.40.21-k80.1020` | `v0.40.21-k80.1020` | `0513aa412` | Current HPC series (1019/1020 + docs); binary/API `2.4.0-k80.1020` |
 
 The moving `main` branch may advance past the latest release snapshot; create a
 new `release/...` branch only after a build is validated and benchmarked.

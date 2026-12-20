@@ -222,9 +222,11 @@ exist because of them.
 
 ## 8. Release
 
-PR the sync branch into `main` (merge commit, keep history), tag `v2.4.0`, update
+PR the sync branch into `main` (merge commit, keep history), update
 `.env.example`/docs, and rehearse the rollback: redeploy the previous release image,
-judge pin unchanged.
+judge pin unchanged. Reserve unsuffixed `vX.Y.Z` tags for the official
+`dogkeeper886/ollama37` repository; fork-local builds use a scoped version such as
+`v2.4.0-k80.1020` and an `OLLAMA_VERSION=2.4.0-k80.1020` binary.
 
 ## 9. Updating the consolidated `main` to a newer upstream tag
 
