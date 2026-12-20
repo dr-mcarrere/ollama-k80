@@ -4,9 +4,9 @@
 **Campaign workspace:** `/home/mcarrere/bench-k80/hpc-k80-20261219` (below: `$OPT2`)
 **Target:** Ollama fork `ollama37` (repo `/home/mcarrere/git/ollama37`, below: `$REPO`), llama.cpp `b12973` (`59b716523`), CUDA 11.4.152, driver 470.256.02
 **Workload:** `bonsai-2:9b` (Qwen3.5 "Bonsai 2" 9B, **Q2_0** GGUF, 2.56 GB, arch `qwen35`: 32 blocks = 24 gated-delta-net linear-attention + 8 full-attention, n_embd 4096, n_ff 12288, vocab 248,320), 8,192 ctx, 6,820-token prompt (30,627 chars), 128-token greedy decode (temp 0, top_k 1, seed 42), f16 KV cache, flash attention **off**, CUDA graphs on, single die (CUDA0), 149 W power caps, SM clock fixed at 562 MHz on the test host.
-**Scope:** this campaign is the "HPC K80-2" follow-up to the 2026-12-18/19 Q2_0 wave (`$OPT = /home/mcarrere/bench-k80/opt-k80-q2-0-20261219`). It evaluates: ubatch scaling (E1), dual-die placement (E2), dense Q2_0 MMQ via the 1014 VMAD dp4a fallback (E3), a standalone Q2_0 decode GEMV microbenchmark of four kernel families (E4), and integration + full validation of the winning kernel as **patch 1019** (E5, incl. E2E). GPU work ran under an exclusivity protocol: production `ollama37` stopped (trap-guarded restore), dies verified idle, 30 s cooldowns + <70 °C max-die guard between runs. No repo code was modified by the experiments; the only repo write is the new patch file `llama/compat-k80/1019-k80-q2-0-mmvq-vmad.patch` (untracked at report time). **No commits/pushes; production restored healthy after every window.**
+**Scope:** this campaign is the "HPC K80-2" follow-up to the 2026-12-18/19 Q2_0 wave (`$OPT = /home/mcarrere/bench-k80/opt-k80-q2-0-20261219`). It evaluates: ubatch scaling (E1), dual-die placement (E2), dense Q2_0 MMQ via the 1014 VMAD dp4a fallback (E3), a standalone Q2_0 decode GEMV microbenchmark of four kernel families (E4), and integration + full validation of the winning kernel as **patch 1019** (E5, incl. E2E). GPU work ran under an exclusivity protocol: production `ollama37` stopped (trap-guarded restore), dies verified idle, 30 s cooldowns + <70 °C max-die guard between runs. No repo code was modified by the experiments; the only repo write is the new patch file `llama/compat-k80/1019-k80-q2-0-mmvq-vmad.patch` (committed as `edd455140`). **Patches and documentation were committed and pushed to the fork; production was restored healthy after every window.**
 
-**Starting point (repo `main` @ `52431932e`):** the fork runs upstream v0.40.21 with the compat-k80 series **1000–1018** plus the Go `keplerDenseBatch` rule (dense-Kepler automatic prefill batch 512 → 2048 when VRAM fits). E2E at that point (6,830-token prompt, Ollama `2.4.0-sync`): **102.39 prefill / 16.17 decode t/s, 74.85 s wall**. The original unoptimized profile baseline (stock v0.40.21, `-b 512 -ub 512`) was **88.50 / 14.28 t/s, 86.39 s** [17].
+**Starting point (repo `main` @ `52431932e`, canonical `v0.40.21-k80.1018`):** the fork runs upstream v0.40.21 with the compat-k80 series **1000–1018** plus the Go `keplerDenseBatch` rule (dense-Kepler automatic prefill batch 512 → 2048 when VRAM fits). E2E at that point (6,830-token prompt, Ollama `2.4.0-sync`): **102.39 prefill / 16.17 decode t/s, 74.85 s wall**. The original unoptimized profile baseline (stock v0.40.21, `-b 512 -ub 512`) was **88.50 / 14.28 t/s, 86.39 s** [17].
 
 ---
 
@@ -195,7 +195,7 @@ Common protocol: standalone `llama-server` (E1–E5c) or Ollama E2E driver (E5d)
 
   All 4 thinking-hash runs byte-identical to the non-VMAD e2e-final run (Bonsai-2 is a thinking model; `response` is empty, all tokens in `thinking`); flags `n_batch = n_ubatch = 2048`, 33/33 layers on CUDA0, launch delta 136,420 per request. The E2E decode (+13.30 %) matches the direct llama-server A/B (+13.20 %) — the VMAD contribution is consistent across both harnesses.
 
-**Status of 1019:** patch file created in `$REPO/llama/compat-k80/` (untracked at report time); README row + note added; **no commit/push made** (per campaign scope). Full detail: `results/E5-build.md`, `results/E5-test.md`, `results/E5-ab.md`, `results/E2E-vmad.md`, `results/E5-patch-finalize.md`.
+**Status of 1019:** patch file created in `$REPO/llama/compat-k80/` (committed as `edd455140`); README row + note added; **committed and pushed to the fork**. Full detail: `results/E5-build.md`, `results/E5-test.md`, `results/E5-ab.md`, `results/E2E-vmad.md`, `results/E5-patch-finalize.md`.
 
 ---
 
@@ -210,7 +210,7 @@ Common protocol: standalone `llama-server` (E1–E5c) or Ollama E2E driver (E5d)
 | dense Q2_0 MMQ + VMAD dp4a fallback (E3) | int8 tile GEMM [12] + 1014 VMAD | prefill **−48.2 %** (53.40 vs 103.13 t/s); decode neutral; TBO 85/85 | **negative** (byte-scalar VMAD + tile overhead) | not shipped |
 | Q2_0 decode: coalesced F32 smem staging (E4 v1) | Volkov/Bell-Garland staging [4][5] | 0.39–1.24× micro, bitexact; slower on all memory-bound shapes | negative | not integrated |
 | Q2_0 decode: LUT F32 (E4 v3) | LUT-GEMM/T-MAC [7][8] | 0.52–1.24× micro, bitexact; LDS bandwidth/bank conflicts | negative | not integrated |
-| Q2_0 decode: VMAD int8 + PRMT unpack + pre-shuffled Q8 activations (E4 v2 → E5) | Kepler video ISA [3]; 1014 pattern; [8][11] | micro 1.23–1.63× (geomean 1.274×); A/B decode **+13.20 %** (16.36 → 18.52 t/s), prefill neutral, wall −1.26 %, byte-identical (8/8); E2E decode 18.32 t/s (**+28.29 % vs baseline**) | **accepted** | **patch 1019** (in working tree, uncommitted) |
+| Q2_0 decode: VMAD int8 + PRMT unpack + pre-shuffled Q8 activations (E4 v2 → E5) | Kepler video ISA [3]; 1014 pattern; [8][11] | micro 1.23–1.63× (geomean 1.274×); A/B decode **+13.20 %** (16.36 → 18.52 t/s), prefill neutral, wall −1.26 %, byte-identical (8/8); E2E decode 18.32 t/s (**+28.29 % vs baseline**) | **accepted** | **patch 1019** (committed `edd455140`) |
 | 1017 fast Q2_0 dequant + 1018 F32 MMVQ (prior wave, context) | PRMT magic decode; warp-per-row [5] | +5.15 % prefill; decode 14.41 → 16.35 t/s | accepted | committed (fork main) |
 
 ---
@@ -251,10 +251,14 @@ Common protocol: standalone `llama-server` (E1–E5c) or Ollama E2E driver (E5d)
 | E5 experiment tree / diff / builds | `$OPT2/src/llama-cpp-vmad` (base `cf3eed5d7`), `$OPT2/src/vmad-q2-0.diff` (sha `9becbc9e…`), `$OPT2/build/vmad-sm37` (lib **`1ed8e8b3…`**), `$OPT2/build/vmad-sm80` (lib `abccfe81…`), `$OPT2/build/tbo-vmad` (`709d9fb3…`), SASS `$OPT2/build/vmad-sm37/mmvq-k80.sass` |
 | Payloads (payload-c + single-lib swap) | `$OPT2/payloads/mmq`, `$OPT2/payloads/vmad`; control payload-c: `/home/mcarrere/bench-k80/opt-k80-q2-0-20261219/payload-c` (lib `90ee32b6…`) |
 | Build scripts | `$OPT2/scripts/build-{mmq,vmad,vmad-sm80,tbo-mmq,tbo-vmad}-*.sh`, `capture_driver.py`, `analyze_capture.py`, `gen_prompt.py`, `e1_run.sh` |
-| New repo patch (untracked at report time) | `$REPO/llama/compat-k80/1019-k80-q2-0-mmvq-vmad.patch` (sha256 `c7abf00e5987946e39dba107ee5e4ce9c70161fa08f3f95be32390aaf55b7aa5`) |
+| New repo patch (committed `edd455140`) | `$REPO/llama/compat-k80/1019-k80-q2-0-mmvq-vmad.patch` (sha256 `c7abf00e5987946e39dba107ee5e4ce9c70161fa08f3f95be32390aaf55b7aa5`) |
 | Prior-campaign records | `/home/mcarrere/bench-k80/profile-bonsai9b-8k-20261219/REPORT.md` (baseline 88.50/14.28/86.39, P1–P3, Wave A/D), `/home/mcarrere/bench-k80/opt-k80-q2-0-20261219/` (1017/1018 + Go `keplerDenseBatch` wave, e2e-final 102.39/16.17/74.85) |
 
-**State at report time:** production `ollama37` restored healthy after every window (`/api/version` = `2.4.0-sync`, sanity generate OK, die 1 idle, no stray compute apps). Repo `main` @ `52431932e` (1017/1018 + Go commits already pushed to the fork); working tree holds the **untracked 1019 patch** plus the README/docs updates of this report. **No commits or pushes were made by this campaign.**
+**State:** production `ollama37` restored healthy after every window
+(`/api/version` = `2.4.0-sync`, sanity generate OK, die 1 idle, no stray
+compute apps). Repo `main` carries 1017/1018 + Go and the HPC work; the HPC
+patches/docs were committed as `edd455140` (1019), `b65754ce7` (1020) and
+`7bf7270cd` (docs) and pushed to the fork (`fork/main`).
 
 ---
 
@@ -269,8 +273,8 @@ microbenchmark adding two variants to the E4 families (E6), a GQA prefill
 batch-merge screen (E7), generic FA-on and q8_0 KV screens (E8/E9), and the
 integration + full validation of the E6 winner as **patch 1020** (E10). No
 repo code was modified by the experiments; the only repo write is the new
-patch file `llama/compat-k80/1020-k80-q2-0-mmvq-align.patch` (untracked at
-report time). **No commits/pushes; production restored healthy after every
+patch file `llama/compat-k80/1020-k80-q2-0-mmvq-align.patch` (committed as
+`b65754ce7`). **Committed and pushed; production restored healthy after every
 window.**
 
 Control: `payloads/vmad` (1019, lib `1ed8e8b3…`), e5-vmad-ub2048 ri2:
@@ -486,8 +490,7 @@ Ollama `2.4.0-sync`, 6,830-token prompt, 3 measured):**
   direct llama-server A/B (+13.18 %).
 
 **Status of 1020:** patch file created in `$REPO/llama/compat-k80/`
-(untracked at report time); README row + note updated; **no commit/push
-made** (per campaign scope). Full detail: `results/E10-build.md`,
+(committed as `b65754ce7`); README row + note updated; **committed and pushed** (per campaign scope). Full detail: `results/E10-build.md`,
 `results/E10-test.md`, `results/E10-ab.md`, `results/E10-e2e.md`,
 `results/E10-patch-finalize.md`, `results/E10-validate-prep.md`.
 
@@ -500,7 +503,7 @@ made** (per campaign scope). Full detail: `results/E10-build.md`,
 | GQA F32 batch-merge prefill (E7) | 16×`cublasSgemmBatched(N=512)` → 4×`cublasSgemm(N=2048)` per kq/kqv node | +1.83 % prefill (n=1, within the ~1–2 % run band), decode neutral, wall −1.64 %, hash identical, VRAM same | **inconclusive** (quick screen) | candidate — full A/B + branch-firing check pending |
 | FA-on generic path (E8/E9a) | generic sm_37 FA, f16 KV [18]–[20] | +0.45 % / +1.61 % / −0.57 % (prefill/decode/wall), hash identical, launch −2.3 %, **−850 MiB VRAM**; repeatable | neutral-to-positive (Bonsai) | not enabled — Go gate pins FA off (safety pin) |
 | FA-on + q8_0 KV (E9b) | q8 KV + FA (q8_0-q8_0 in FA_QUANTS) | decode **−13.5 %** (16.36), launch +5,280, wall +1.56 %, hash identical, VRAM 3,330 MiB | **negative at 8k** | long-context candidate (KV −~120 MiB/8k) |
-| **Q2_0 decode: aligned shadow-weight cache (E6 v4 → E10)** | aligned SoA + persistent cache (1 MiB min / 4 GiB cap / 512 MiB margin, capture-safe) + repack; compact 1019 fallback | A/B decode **+13.18 %** (18.51 → 20.95, pairs +13.19/+13.29/+13.18, no overlap), prefill +0.11 % (neutral), wall −1.21 %, 8/8 hashes identical, launch 136,420, VRAM 4,298 → 6,424 MiB; E2E decode **20.82 t/s (+45.80 % vs baseline)**, wall 72.87 s (−15.65 % vs baseline) | **accepted** | **patch 1020** (in working tree, uncommitted) |
+| **Q2_0 decode: aligned shadow-weight cache (E6 v4 → E10)** | aligned SoA + persistent cache (1 MiB min / 4 GiB cap / 512 MiB margin, capture-safe) + repack; compact 1019 fallback | A/B decode **+13.18 %** (18.51 → 20.95, pairs +13.19/+13.29/+13.18, no overlap), prefill +0.11 % (neutral), wall −1.21 %, 8/8 hashes identical, launch 136,420, VRAM 4,298 → 6,424 MiB; E2E decode **20.82 t/s (+45.80 % vs baseline)**, wall 72.87 s (−15.65 % vs baseline) | **accepted** | **patch 1020** (committed `b65754ce7`) |
 
 ### Final progression (E2E, Bonsai-2 9B Q2_0 8k, 6,830-token prompt)
 
@@ -555,16 +558,17 @@ root `$OPT2/e2e-align`; round-2 summary `results/HPC-ROUND2-SUMMARY.md`.
 
 **State at round-2 close:** production `ollama37` restored healthy after
 every window (`/api/version` = `2.4.0-sync`, sanity generate OK, no stray
-compute apps, ports 11500/11520 free). Repo working tree holds the
-**untracked 1019 + 1020 patches** plus the README/docs updates of this
-report. **No commits or pushes were made by this campaign.**
+compute apps, ports 11500/11520 free). The HPC patches and docs are
+committed (`edd455140` 1019, `b65754ce7` 1020, `7bf7270cd` docs) and pushed to
+the fork.
 
 ---
 
 ## 9. README-protocol re-measurement (2026-12-20)
 
-On 2026-12-20 the new build (`main@52431932e` + Go `keplerDenseBatch` +
-patches 1017–1020, build root `$OPT2/e2e-align`) was re-measured under the
+On 2026-12-20 `v0.40.21-k80.1020` (`main@52431932e` + Go
+`keplerDenseBatch` + patches 1017–1020, build root `$OPT2/e2e-align`) was
+re-measured under the
 two README benchmark protocols, so the fork's published numbers are
 comparable old-vs-new. This section is the source for the centralized
 [README `Benchmarks` section](../README.md#benchmarks) (all benchmark data was
@@ -580,7 +584,7 @@ fresh `ollama serve` per run, `num_ctx 4096`, temp 0, no top_k/seed,
 `done_reason=length`, 128 output tokens, blob digests verified (T/T or
 T/none), prompt 58/58/54 tokens (ornith/bonsai/k2).
 
-| model | quant | new decode t/s med (min–max) | new prefill t/s med (min–max) | new load s (med, min–max) | new wall s | new peak VRAM d0/d1 (MiB) | layers | n_batch/n_ubatch | old Phase-1 candidate decode/prefill t/s | old load s (med) | old peak VRAM (MiB) |
+| model | quant | v0.40.21-k80.1020 decode t/s med (min–max) | v0.40.21-k80.1020 prefill t/s med (min–max) | v0.40.21-k80.1020 load s (med, min–max) | v0.40.21-k80.1020 wall s | v0.40.21-k80.1020 peak VRAM d0/d1 (MiB) | layers | n_batch/n_ubatch | v0.40.21-k80.1014 decode/prefill t/s | v0.40.21-k80.1014 load s (med) | v0.40.21-k80.1014 peak VRAM (MiB) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | ornith-1.5:9b | Q4_K_M | 15.012 (15.007–15.020) | 36.40 (36.34–36.55) | 5.433 (5.417–5.437) | 15.55 | 7362 / 111 | 33/33 | 2048/2048 | 15.02 (14.87–15.02) / 36.55 (36.15–36.62) | 4.85 (4.83–4.89) | 11162 |
 | bonsai-2:9b | Q2_0 | **22.607** (22.605–22.628) | **37.36** (37.26–37.37) | 4.243 (4.225–4.264) | 11.46 | 6642 / 115 | 33/33 | 2048/2048 | 15.07 (15.07–15.24) / 31.59 (31.49–31.90) | 3.70 (3.47–4.47) | 8313 |
@@ -602,11 +606,11 @@ protocol, payload layout), not kernel attributions. Full data:
 
 ### 9.2 v0.40.21 line on 2× K80 (qwen2.5 / qwen4)
 
-Dec-5 protocol: fresh server per run, `keep_alive 0s`,
+`v0.40.21-k80.1007` protocol: fresh server per run, `keep_alive 0s`,
 `OLLAMA_CONTEXT_LENGTH=32000`, KV f16, NP1, 2× K80, 149 W caps, 60 s guard at
 >70 °C (never triggered; max 60 °C).
 
-| model / metric | Dec-5 (v0.40.21) | new build (2026-12-20) | Δ |
+| model / metric | v0.40.21-k80.1007 (2026-12-05) | v0.40.21-k80.1020 (2026-12-20) | Δ |
 |---|---|---|---|
 | qwen4 decode 32k (t/s) | 5.43 (4.96–5.84) | **13.975** (13.666–14.074) | **+158 %** |
 | qwen4 decode 8k (t/s) | 5.83 (5.61–6.12) | **14.889** (14.739–14.921) | **+155 %** |
@@ -620,10 +624,10 @@ comes from the new consolidated Go/fit placement, which puts substantially
 more MoE experts on GPU — 42/42 layers across 2×K80, **13.58 GB** GPU model
 buffers at 32k (CUDA0 4729 + KV 31 + compute 1141 MiB; CUDA1 8856 + 125 +
 1145 MiB) and **15.95 GB** at 8k (CUDA0 5718 + KV 12 + compute 329 MiB;
-CUDA1 10237 + 28 + 331 MiB), vs the Dec-5 runbook's 8.4 GiB at 32k / 11.6
+CUDA1 10237 + 28 + 331 MiB), vs the `v0.40.21-k80.1007` runbook's 8.4 GiB at 32k / 11.6
 GiB at 8k — plus K80 patches 1008–1016. Peak VRAM 10.8/11.1–11.2 GiB per die
 (~21.4–21.9 GiB total). Thinking-model 64-token budget artifact: 2/6 decode
-runs EMPTY (thinking consumed the whole budget; same prompt/budget as Dec-5);
+runs EMPTY (thinking consumed the whole budget; same prompt/budget as `v0.40.21-k80.1007`);
 swap 2.2 → 3.5 GiB during the decode runs. Vision CPU encode 8.7–9.4
 s/image unchanged (not re-run). qwen2.5 smoke: exact `K80-OK-2026`, 43 prompt
 / 11 gen tokens, 1951 MiB die 0, 25/25 layers CUDA0, `n_batch 512`. Full
@@ -632,12 +636,12 @@ data: `$OPT2/results/qwen-line-new/` (`QWEN-LINE-SUMMARY.md`,
 
 **README centralization (2026-12-20):** all benchmark data — Track A
 old/new, the v0.40.21 2×K80 line old/new, the HPC 8k E2E progression (§9.3),
-and the historical Dec-13 Phase-1 and v0.40.16 archives — now lives in the
+and the historical Dec-13 `v0.40.21-k80.1014` and `v0.40.16-k80.1006` archives — now lives in the
 single [README `Benchmarks` section](../README.md#benchmarks); the
 [qwen4 K80 runbook](qwen4-k80-runbook.md) carries the 2026-12-20
-re-measurement. No commits/pushes for that documentation change either.
+re-measurement. That documentation change was committed (`7bf7270cd`) and pushed to the fork.
 
-### 9.3 HPC 8k long-prompt validation (existing protocol, new build)
+### 9.3 HPC 8k long-prompt validation (`v0.40.21-k80.1020`)
 
 Existing E2E protocol (§3 common protocol: 6,830-token prompt, 128 predict,
 ctx 8192, ub2048, FA off, f16 KV, graphs on, single die, Ollama

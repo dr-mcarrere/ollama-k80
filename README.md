@@ -20,6 +20,10 @@ tuning, build/CI/docs); the `sync/upstream-*` branches are historical. See
 [docs/k80-hpc-optimizations-2026-12-20.md](docs/k80-hpc-optimizations-2026-12-20.md)
 (and the v0.40.16 section below for the previous line).
 
+Benchmark releases use canonical IDs of the form `v<upstream>-k80.<series>`
+(for example `v0.40.21-k80.1020`); the mapping to images, dates and commits is
+in [Benchmarks](#benchmarks).
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docker image](https://img.shields.io/docker/v/dogkeeper886/ollama37?label=docker%20hub&sort=semver)](https://hub.docker.com/r/dogkeeper886/ollama37)
 [![Docker pulls](https://img.shields.io/docker/pulls/dogkeeper886/ollama37.svg)](https://hub.docker.com/r/dogkeeper886/ollama37)
@@ -42,11 +46,11 @@ tuning, build/CI/docs); the `sync/upstream-*` branches are historical. See
 - [Quick Start](#quick-start)
 - [Tested Models](#tested-models)
 - [Benchmarks](#benchmarks)
-  - [Same-protocol comparison — Track A (4k, 210-char prompt, one K80 die, 128 tokens)](#same-protocol-comparison-track-a-4k-210-char-prompt-one-k80-die-128-tokens)
+  - [Same-protocol comparison — Track A (4k, 210-char prompt, one K80 die, 128 tokens)](#same-protocol-comparison--track-a-4k-210-char-prompt-one-k80-die-128-tokens)
   - [v0.40.21 line on 2× K80 (qwen2.5/qwen4)](#v04021-line-on-2-k80-qwen25qwen4)
-  - [HPC 8k long-prompt validation (new build)](#hpc-8k-long-prompt-validation-new-build)
-  - [Historical archive — Phase 1 capability matrix (candidate 1008-1014, one K80)](#historical-archive-phase-1-capability-matrix-candidate-1008-1014-one-k80)
-  - [Historical archive — v0.40.16 8-model matrix](#historical-archive-v04016-8-model-matrix)
+  - [HPC 8k long-prompt validation (v0.40.21-k80.1020)](#hpc-8k-long-prompt-validation-v04021-k801020)
+  - [Historical archive — v0.40.21-k80.1014 capability matrix](#historical-archive--v04021-k801014-capability-matrix-dec-13-build-one-k80)
+  - [Historical archive — v0.40.16-k80.1006 8-model matrix](#historical-archive--v04016-k801006-8-model-matrix)
 - [How It's Built](#how-its-built)
 - [Upstream sync v0.40.21](#upstream-sync-v04021)
 - [Upstream sync v0.40.16](#upstream-sync-v04016)
@@ -149,58 +153,66 @@ Verified on K80: `gemma3:4b`, `gemma3:27b`, `gemma4:e4b`, `gemma4:26b`, `qwen3.5
 The v0.40.16 sync matrix additionally ran on K80: `bonsai-2:4b`, `bonsai-2:9b`,
 `qwen3.5:4b`, `granite4.2:8b`, Mellum2.1-12B-A2.5B (MoE), `ifm/k2-horizon:7b`,
 `ornith-1.5:9b`, `nemotron-3.5-bolt:e4b` (historical matrix in
-[Benchmarks → v0.40.16 8-model matrix](#historical-archive-v04016-8-model-matrix)).
-The v0.40.21 line adds `qwen2.5:0.5b` (71 tok/s decode on the Dec-5 build,
-84.56 on the 2026-12-20 build) and `qwen4:35b-a3b-q4_K_M` (35B MoE, ~5.4 tok/s
-text decode on the Dec-5 build, 13.98/14.89 on the 2026-12-20 build; vision via
+[Benchmarks → v0.40.16 8-model matrix](#historical-archive--v04016-k801006-8-model-matrix)).
+The v0.40.21 line adds `qwen2.5:0.5b` (71 tok/s decode on v0.40.21-k80.1007,
+84.56 on v0.40.21-k80.1020) and `qwen4:35b-a3b-q4_K_M` (35B MoE, ~5.4 tok/s
+text decode on v0.40.21-k80.1007, 13.98/14.89 on v0.40.21-k80.1020; vision via
 CPU encode — see the [qwen4 K80 runbook](docs/qwen4-k80-runbook.md) and
 [Benchmarks](#benchmarks)).
 
-The **Phase 1 candidate** (v0.40.21 sync + K80 patches 1008–1013 + 1014, a local
-validation image) additionally loads `ornith-1.5:9b`, `bonsai-2:9b` and
+**v0.40.21-k80.1014** (the Dec-13 build: v0.40.21 sync + K80 patches
+1008–1014, a local validation image) additionally loads `ornith-1.5:9b`, `bonsai-2:9b` and
 `ifm/k2-horizon:7b` at 8k on one K80 with 100% GPU placement. Its 4k engine
 comparison, vision/task results and usable-context ladder are in
-[Benchmarks → Phase 1 capability matrix](#historical-archive-phase-1-capability-matrix-candidate-1008-1014-one-k80).
+[Benchmarks → v0.40.21-k80.1014 capability matrix](#historical-archive--v04021-k801014-capability-matrix-dec-13-build-one-k80).
 
 ## Benchmarks
 
 All benchmark data for this fork lives in this one section, grouped by
 **protocol family**. Numbers from different families use different harnesses,
 dates and prompts — **do not compare across families**, only within one. The
-new-build rows (2026-12-20, "v0.40.21-HPC") were measured with the same
-protocols as their Dec-5 / Dec-13 predecessors, so those pairs are
+v0.40.21-k80.1020 rows (2026-12-20) were measured with the same protocols
+as their v0.40.21-k80.1007 / v0.40.21-k80.1014 predecessors, so those pairs are
 apples-to-apples.
 
 ### Version legend
 
-| Legend label | Build | Engine / patches | Used in |
+**Canonical version format:** `<upstream>-k80.<series>` — `<upstream>` is the
+upstream Ollama tag and `<series>` is the highest K80 compat patch applied
+(four digits, from `llama/compat-k80/`). Go-only changes (e.g.
+`keplerDenseBatch`) do not change the series number; they are identified by the
+build's commit/image. Legacy image names are preserved and mapped below; dates
+are build dates, not part of the version. Legacy labels from earlier docs
+("Phase 1 candidate", "v0.40.21-HPC", "Dec-5 build") map to these IDs.
+
+| Version | Build ID / legacy image | Engine / patch series | Used in |
 |---|---|---|---|
-| v0.40.16 sync control | `ollama37:sync-v0.40.16-0e9a897b` (commit `0e9a897b…`) | v0.40.16 / llama.cpp b12177 | Track A historical Ornith control row; previous-line reference |
-| v0.40.21 Dec-5 | `ollama37:sync-v0.40.21-cd1b73b` (commit `cd1b73b…`) | v0.40.21 / llama.cpp b12973 + series 1000–1007 | 2×K80 qwen line, Dec-5 column |
-| Phase-1 candidate (Dec-13) | `ollama37:phase0-vmad1014-20261213T102745Z` (source `07e0f073…`) | v0.40.21 sync + K80 patches 1008–1013 + 1014 | Track A "old" column; Phase 1 capability matrix |
-| **v0.40.21-HPC new build (2026-12-20)** | build root `/home/mcarrere/bench-k80/hpc-k80-20261219/e2e-align` | `main@52431932e` + Go `keplerDenseBatch` + K80 patches 1017–1020 | Track A "new" column; 2×K80 qwen line (new); HPC 8k E2E |
-| Maintainer `main`@f63c465 (2.3.0) | `ollama37:main-f63c465` | upstream-reference line, version 2.3.0 | Track A historical Ornith row |
+| `v0.40.16-k80.1006` (control) | `ollama37:sync-v0.40.16-0e9a897b` (`0e9a897b…`) | v0.40.16 / llama.cpp b12177 + 1000–1006 | historical Ornith control; previous-line reference |
+| `v0.40.21-k80.1007` (2026-12-05) | `ollama37:sync-v0.40.21-cd1b73b` (`cd1b73b…`) | v0.40.21 / llama.cpp b12973 + 1000–1007 | 2×K80 qwen line, old column |
+| `v0.40.21-k80.1014` (2026-12-13) | `ollama37:phase0-vmad1014-20261213T102745Z` (source `07e0f073…`; legacy image name) | v0.40.21 / llama.cpp b12973 + 1000–1014 | Track A old column; capability matrix |
+| **`v0.40.21-k80.1020`** (2026-12-20) | build root `/home/mcarrere/bench-k80/hpc-k80-20261219/e2e-align` (`main@52431932e` + Go `keplerDenseBatch`) | v0.40.21 / llama.cpp b12973 + 1000–1020 | Track A new column; 2×K80 qwen line new; HPC 8k E2E |
+| `main@f63c465` (2.3.0, external) | `ollama37:main-f63c465` | upstream-reference line, version 2.3.0 | historical Ornith row |
 
 ### Same-protocol comparison — Track A (4k, 210-char prompt, one K80 die, 128 tokens)
 
 Protocol: one K80 die (CUDA0, 149 W cap), **fresh `ollama serve` per run**
-(new harness; the Dec-13 original used a throwaway container), the exact
+(v0.40.21-k80.1020 harness; the v0.40.21-k80.1014 original used a throwaway container), the exact
 recovered 210-char K80 prompt (sha256 `10bf55fe…`, 58/58/54 prompt tokens for
 ornith/bonsai/k2), 9-variable env (KV f16, `NUM_PARALLEL=1`, `num_ctx=4096`,
 temperature 0, no `top_k`/`seed`, `keep_alive 0s`), one probe
 (`num_predict 4`) + three measured runs (`num_predict 128`) per model, 20 s
-cooldown / ≤75 °C gate. New-build date 2026-12-20; old candidate from the
-Dec-13 Phase-1 report. Every new run: HTTP 200, answer OK,
+cooldown / ≤75 °C gate. v0.40.21-k80.1020 measured 2026-12-20; v0.40.21-k80.1014 from the Dec-13
+Phase-1 report. Every new run: HTTP 200, answer OK,
 `done_reason=length` (all 128 tokens), blob digests verified (model/mmproj
 T/T, or T/none for k2's text-only tag).
 
-| Model | Quant | New decode t/s med (min–max) | New prefill t/s med (min–max) | New load s (med, min–max) | New wall s | New peak VRAM d0/d1 (MiB) | Layers | n_batch/n_ubatch | Old decode t/s (min–max) | Old prefill t/s (min–max) | Old load s (med, min–max) | Old peak VRAM (MiB) |
+| Model | Quant | v0.40.21-k80.1020 decode t/s med (min–max) | v0.40.21-k80.1020 prefill t/s med (min–max) | v0.40.21-k80.1020 load s (med, min–max) | v0.40.21-k80.1020 wall s | v0.40.21-k80.1020 peak VRAM d0/d1 (MiB) | Layers | n_batch/n_ubatch | v0.40.21-k80.1014 decode t/s (min–max) | v0.40.21-k80.1014 prefill t/s (min–max) | v0.40.21-k80.1014 load s (med, min–max) | v0.40.21-k80.1014 peak VRAM (MiB) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | ornith-1.5:9b | Q4_K_M | 15.012 (15.007–15.020) | 36.40 (36.34–36.55) | 5.433 (5.417–5.437) | 15.55 | 7362 / 111 | 33/33 | 2048/2048 | 15.02 (14.87–15.02) | 36.55 (36.15–36.62) | 4.85 (4.83–4.89) | 11162 |
 | bonsai-2:9b | Q2_0 | **22.607** (22.605–22.628) | **37.36** (37.26–37.37) | 4.243 (4.225–4.264) | 11.46 | 6642 / 115 | 33/33 | 2048/2048 | 15.07 (15.07–15.24) | 31.59 (31.49–31.90) | 3.70 (3.47–4.47) | 8313 |
 | ifm/k2-horizon:7b | Q4_K_M | 15.412 (15.397–15.413) | 38.04 (38.00–38.09) | 4.892 (4.880–4.924) | 14.62 | 6403 / 115 | 37/37 | 1024/1024 | 15.24 (15.24–15.39) | 37.72 (37.69–37.85) | 3.67 (3.66–3.75) | 6093 |
 
-Deltas, new build vs old Phase-1 candidate:
+Deltas, v0.40.21-k80.1020 vs v0.40.21-k80.1014:
 
 | Model | Decode | Prefill | Load | Peak VRAM |
 |---|---|---|---|---|
@@ -213,7 +225,7 @@ Notes:
   (1017 fast dequant, 1018 F32 MMVQ decode, 1019 VMAD, 1020 aligned shadow
   cache). The Q4_K models (ornith, k2) are flat within noise — the Q2_0
   patches are side-effect-free on the Q4_K path, as intended.
-- Peak VRAM is lower and load time is higher on the new build across the
+- Peak VRAM is lower and load time is higher on v0.40.21-k80.1020 across the
   board; both are whole-build/harness effects (fresh-server protocol, payload
   layout), **not kernel attributions**.
 - Historical Ornith engine comparison (Dec-13, same prompt, same frozen
@@ -222,32 +234,31 @@ Notes:
 | Engine | Load (s) | Decode (t/s) | Prefill (t/s) | Notes |
 |---|---|---|---|---|
 | maintainer `main`@f63c465 (2.3.0) | 3.19 (3.16–3.20) | 14.22 (14.19–14.35) | 44.06 (44.05–44.59) | 56 prompt tokens; `think:false` ignored → all 128 tokens in `thinking`, visible `response` EMPTY; no vision projector; 7,807 MiB |
-| candidate (Dec-13, "old" column above) | 4.85 | **15.02** | 36.55 | +5.57 % decode vs maintainer main |
-| control `sync-v0.40.16-0e9a897b` | 4.99 (4.97–5.04) | 7.52 (7.44–7.52) | 28.92 (28.69–28.99) | 58 prompt tokens; historical reference only; 11,160 MiB |
+| v0.40.21-k80.1014 (Dec-13, "old" column above) | 4.85 | **15.02** | 36.55 | +5.57 % decode vs maintainer main |
+| v0.40.16-k80.1006 (control image `sync-v0.40.16-0e9a897b`) | 4.99 (4.97–5.04) | 7.52 (7.44–7.52) | 28.92 (28.69–28.99) | 58 prompt tokens; historical reference only; 11,160 MiB |
 
-Findings from the Dec-13 Phase-1 run (context for the "old" column):
-- The Dec-13 candidate decodes Ornith at 15.02 vs 6.38 published on the
+Findings from the Dec-13 run (context for the "old" column):
+- v0.40.21-k80.1014 decodes Ornith at 15.02 vs 6.38 published on the
   v0.40.16 line (+2.35×), Bonsai at 15.07 vs 8.79 (+1.71×), and K2 at 15.24 vs
   6.47 (+2.36×) — **whole-runtime** numbers on a different engine line and an
   adapted prompt, not a kernel attribution.
-- The local v0.40.16 control rerun measured 7.52 (the published 6.38 is not
+- The v0.40.16-k80.1006 control rerun measured 7.52 (the published 6.38 is not
   directly comparable — the ~40-token matrix prompt is lost, see the v0.40.16
   archive below); the maintainer's `main` measured 14.22, so the ~17 tok/s he
   reported was not reproduced on this 149 W-capped K80.
 - The maintainer's `main` (2.3.0) cannot load Bonsai-2 (Q2_0 unsupported) or
   K2 Horizon (`unknown architecture 'k2-horizon'`), so those pairs have no
-  maintainer reference; the Dec-13/2026-12-20 prompt is the recovered
+  maintainer reference; the v0.40.21-k80.1014/v0.40.21-k80.1020 prompt is the recovered
   210-char prompt, not the ~40-token prompt of the v0.40.16 matrix.
 
 ### v0.40.21 line on 2× K80 (qwen2.5/qwen4)
 
 2× K80 (22.9 GB VRAM), `OLLAMA_CONTEXT_LENGTH=32000`, KV f16,
 `NUM_PARALLEL=1`, `keep_alive 0s` (fresh server per run), 60 s thermal guard
-at >70 °C (never triggered; max 60 °C; 149 W caps). New measurements
-2026-12-20; Dec-5 reference from the
+at >70 °C (never triggered; max 60 °C; 149 W caps). v0.40.21-k80.1020 measured 2026-12-20; v0.40.21-k80.1007 reference from the
 [qwen4 K80 runbook](docs/qwen4-k80-runbook.md).
 
-| Model | Metric | Dec-5 (v0.40.21) | New build (2026-12-20) | Δ |
+| Model | Metric | v0.40.21-k80.1007 (2026-12-05) | v0.40.21-k80.1020 (2026-12-20) | Δ |
 |---|---|---|---|---|
 | qwen4:35b-a3b-q4_K_M (text) | decode 32k ctx (t/s) | 5.43 (4.96–5.84) | **13.975** (13.666–14.074) | **+158 %** |
 | | decode 8k ctx (t/s) | 5.83 (5.61–6.12) | **14.889** (14.739–14.921) | **+155 %** |
@@ -262,7 +273,7 @@ Caveats:
    puts substantially more MoE experts on GPU: 42/42 layers across 2×K80 with
    **13.58 GB** of GPU model buffers at 32k (CUDA0 4729 + KV 31 + compute
    1141 MiB; CUDA1 8856 + 125 + 1145 MiB) and **15.95 GB** at 8k (CUDA0 5718 +
-   KV 12 + compute 329 MiB; CUDA1 10237 + 28 + 331 MiB), vs the Dec-5
+   KV 12 + compute 329 MiB; CUDA1 10237 + 28 + 331 MiB), vs the v0.40.21-k80.1007
    runbook's 8.4 GiB at 32k / 11.6 GiB at 8k. Peak VRAM is 10.8/11.1–11.2 GiB
    per die (~21.4–21.9 GiB total). This whole-build placement change —
    together with K80 patches 1008–1016 — explains much of the qwen4 gain;
@@ -271,20 +282,20 @@ Caveats:
    aborted on the ~861 MiB mmproj GPU-buffer OOM; Ollama retried with the CPU
    projector and all requests returned HTTP 200. The crash/retry cycle inflates
    the 27–33 s load numbers — they are not a prefill-compute number.
-3. **Regenerated needle.** The prefill run re-tokenized the Dec-5 recipe to
+3. **Regenerated needle.** The prefill run re-tokenized the v0.40.21-k80.1007 recipe to
    15,194 prompt tokens vs the old 15,279 (−0.56 %; the exact old corpus was
    lost) — the comparison is valid within that delta.
 4. **Thinking-budget artifact.** qwen4 is a thinking model: 2 of the 6 decode
    runs came back EMPTY (the 64-token budget fully consumed by the thinking
-   channel) — same prompt/budget as Dec-5; swap usage 2.2 → 3.5 GiB during the
+   channel) — same prompt/budget as v0.40.21-k80.1007; swap usage 2.2 → 3.5 GiB during the
    decode runs.
-5. **qwen2.5:0.5b smoke (new):** response exactly `K80-OK-2026`, 43 prompt /
+5. **qwen2.5:0.5b smoke (v0.40.21-k80.1020):** response exactly `K80-OK-2026`, 43 prompt /
    11 gen tokens, 1951 MiB on die 0, 25/25 layers on CUDA0, `n_ctx 32000`,
    `n_batch 512`.
 6. **Vision:** CPU encode 8.7–9.4 s/image is unchanged from the runbook (not
    re-run).
 
-### HPC 8k long-prompt validation (new build)
+### HPC 8k long-prompt validation (v0.40.21-k80.1020)
 
 Existing 8k E2E protocol (Bonsai-2 9B Q2_0): 6,830-token prompt, 128-token
 predict, ctx 8192, `n_batch = n_ubatch = 2048`, FA off, f16 KV, CUDA graphs
@@ -295,24 +306,24 @@ progression, not a Track A re-run. Full analysis:
 
 | Stage | Prefill t/s | Decode t/s | Wall s | Δ vs baseline |
 |---|---|---|---|---|
-| baseline `main` (stored E2E, `-b 512 -ub 512`) | 88.50 | 14.28 | 86.39 | — |
-| + Go `keplerDenseBatch` (1016 engine) | 101.09 | 14.29 | 76.76 | |
-| + 1017 fast dequant + 1018 F32 MMVQ | 102.39 | 16.17 | 74.85 | |
-| + 1019 VMAD | 102.81 | 18.32 | 73.67 | |
-| + 1020 aligned shadow cache | **102.75** | **20.82** | **72.87** | **+16.10 % / +45.80 % / −15.65 %** |
-| standalone final (ub2048, llama-server) | 102.36 | 20.95 | 72.73 | — |
+| baseline v0.40.21-k80.1016 (stored E2E, `-b 512 -ub 512`) | 88.50 | 14.28 | 86.39 | — |
+| v0.40.21-k80.1016 + Go `keplerDenseBatch` | 101.09 | 14.29 | 76.76 | |
+| v0.40.21-k80.1018 | 102.39 | 16.17 | 74.85 | |
+| v0.40.21-k80.1019 | 102.81 | 18.32 | 73.67 | |
+| v0.40.21-k80.1020 | **102.75** | **20.82** | **72.87** | **+16.10 % / +45.80 % / −15.65 %** |
+| v0.40.21-k80.1020 standalone (ub2048, llama-server) | 102.36 | 20.95 | 72.73 | — |
 
 Dense control (Ornith-1.5 9B Q4_K_M, same E2E protocol): 89.92 / 14.96 / 17.73
 s → **102.94 / 14.96 / 16.04 s** (+14.48 % prefill, decode flat, wall −9.53 %)
 — the `keplerDenseBatch` prefill win is a dense-Kepler effect, not a Q2_0
 artifact. Output hashes are byte-identical across all stages.
 
-### Historical archive — Phase 1 capability matrix (candidate 1008-1014, one K80)
+### Historical archive — v0.40.21-k80.1014 capability matrix (Dec-13 build, one K80)
 
-Capability matrix for the Dec-13 Phase-1 candidate (v0.40.21 sync + K80
-patches 1008–1013 + 1014, image
+Capability matrix for v0.40.21-k80.1014 (the Dec-13 build: v0.40.21
+sync + K80 patches 1008–1014, image
 `ollama37:phase0-vmad1014-20261213T102745Z`), one K80. This matrix was
-**not re-run** on the new build — it remains the reference for vision/task
+**not re-run** on v0.40.21-k80.1020 — it remains the reference for vision/task
 capability and the usable-context ladder.
 
 | Model | 8k placement | Vision | Text tasks (7×3) | Highest verified text ctx | Peak VRAM @8k |
@@ -328,9 +339,9 @@ met (128k timed out; 256k only with full CPU offload for Ornith/Bonsai, OOM
 for K2). Full protocol, raw data and caveats are recorded in the Phase 1
 benchmark report (2026-12-13).
 
-### Historical archive — v0.40.16 8-model matrix
+### Historical archive — v0.40.16-k80.1006 8-model matrix
 
-Original v0.40.16 sync matrix (dedicated K80 die, 11.4 GiB, driver
+Original v0.40.16-k80.1006 sync matrix (dedicated K80 die, 11.4 GiB, driver
 470.256.02, away from production): throwaway container per run,
 `OLLAMA_KEEP_ALIVE=0` (fresh load per request), `OLLAMA_KV_CACHE_TYPE=f16`,
 `OLLAMA_NUM_PARALLEL=1`, `num_ctx=4096`, temperature 0, thinking off, fixed
@@ -413,7 +424,7 @@ reporting `ollama version is 2.4.0-sync`.
 
 **K80 benchmark matrix.** The original 8-model v0.40.16 matrix (4k ctx,
 128-token generations, thermal-controlled) is preserved in
-[Benchmarks → Historical archive — v0.40.16 8-model matrix](#historical-archive-v04016-8-model-matrix),
+[Benchmarks → Historical archive — v0.40.16 8-model matrix](#historical-archive--v04016-k801006-8-model-matrix),
 along with the newer-line results that supersede it; do not mix the two engine
 lines.
 
@@ -472,23 +483,23 @@ K80, still compiled). Full analysis:
   runner-local log token); A2: qwen4's vision-graph allocation is invisible to
   `/api/metrics`. See the delta doc §6.
 
-**K80 benchmark — v0.40.21 line.** The 2×K80 qwen2.5/qwen4 numbers (Dec-5) and
-their 2026-12-20 re-measurement on the new build, with the placement and
+**K80 benchmark — v0.40.21 line.** The 2×K80 qwen2.5/qwen4 numbers on v0.40.21-k80.1007 and
+their 2026-12-20 re-measurement on v0.40.21-k80.1020, with the placement and
 mmproj-fallback caveats, are in
 [Benchmarks → v0.40.21 line on 2× K80](#v04021-line-on-2-k80-qwen25qwen4).
 Full protocol, the placement study (incl. the no-op
 `OLLAMA_GRAPH_SAFETY_MULTIPLIER` finding) and the vision OOM analysis:
 [qwen4 K80 runbook](docs/qwen4-k80-runbook.md).
 
-**Phase 1 K80 benchmark (2026-12-13).** The Dec-13 candidate (v0.40.21 sync +
+**Dec-13 K80 benchmark (`v0.40.21-k80.1014`).** v0.40.21-k80.1014 (v0.40.21 sync +
 K80 patches 1008–1013 + 1014, image
 `ollama37:phase0-vmad1014-20261213T102745Z`, a local validation build and not a
 published release tag) 4k engine comparison — and its 2026-12-20
-re-measurement on the new build — are in
-[Benchmarks → Same-protocol comparison — Track A](#same-protocol-comparison-track-a-4k-210-char-prompt-one-k80-die-128-tokens),
-and the candidate's capability matrix (vision, text tasks, context ladder) is
+re-measurement on v0.40.21-k80.1020 — are in
+[Benchmarks → Same-protocol comparison — Track A](#same-protocol-comparison--track-a-4k-210-char-prompt-one-k80-die-128-tokens),
+and its capability matrix (vision, text tasks, context ladder) is
 preserved in
-[Benchmarks → Historical archive — Phase 1 capability matrix](#historical-archive-phase-1-capability-matrix-candidate-1008-1014-one-k80).
+[Benchmarks → Historical archive — v0.40.21-k80.1014 capability matrix](#historical-archive--v04021-k801014-capability-matrix-dec-13-build-one-k80).
 
 ## Building for other GPUs
 
