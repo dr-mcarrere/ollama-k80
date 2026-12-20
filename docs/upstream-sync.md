@@ -28,7 +28,7 @@ When updating, touch only this list:
 
 **llama.cpp — patches only** (no direct edits to fetched sources):
 
-- `llama/compat-k80/` — the numbered patch series **1000–1016**, applied **after**
+- `llama/compat-k80/` — the numbered patch series **1000–1020**, applied **after**
   upstream's `llama/compat/` by the FetchContent `PATCH_COMMAND` chain.
   `llama/compat-k80/README.md` is the manifest (one row per patch).
 - `llama/server/CMakeLists.txt`, `llama/server/CMakePresets.json` — the compat-k80 apply

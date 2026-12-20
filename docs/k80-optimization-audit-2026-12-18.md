@@ -29,8 +29,48 @@
  > (+15.69%), 14.28 → 16.17 t/s decode (+13.24%), wall 86.39 → 74.85 s
  > (-13.36%); the ornith-1.5:9b dense control gained +14.48% prefill with
  > flat decode. The Wave D fused Q2_0 × F32 prefill prototype was negative
- > (0.36–0.75 TFLOPS vs cuBLAS 1.48–1.75), so no 1019 patch was filed; the
- > P0 nc-dequant gap and the other previously-open items remain open.
+ > (0.36–0.75 TFLOPS vs cuBLAS 1.48–1.75), so no 1019 patch was filed then;
+ > the P0 nc-dequant gap and the other previously-open items remain open.
+ >
+ > **HPC campaign / 1019 follow-up (2026-12-20).** The second K80 campaign
+ > (`/home/mcarrere/bench-k80/hpc-k80-20261219`) closed the Q2_0 decode gap
+ > instead: **1019 (K80 Q2_0 MMVQ VMAD decode kernel v2)** replaces 1018's
+ > F32 Q2_0 MMVQ with a PRMT-`0x020100FF` 2-bit unpack + int8 dot via 4×
+ > `vmad.s32.s32.s32` (per-32-block pre-shuffled Q8 activations). Measured:
+ > decode **+13.20% standalone** (16.36 → 18.52 t/s, 3/3 pairs +13.2%,
+ > prefill neutral, wall −1.26%, byte-identical output) and **final E2E
+ > (Go + 1017/1018/1019) 102.81 / 18.32 t/s / 73.67 s** vs the stock
+ > baseline 88.50 / 14.28 / 86.39 → **+16.17% prefill / +28.29% decode /
+ > −14.73% wall**; test-backend-ops Q2_0 160/160, sm_37 + sm_80 compile
+ > green, clean chain 001 + 1000..1019 = 20/20. Negative results recorded:
+ > ubatch > 2048 (neutral/slower, VRAM cost), dense Q2_0 MMQ + VMAD
+ > fallback (−48.2% prefill), dual-die layer split (neutral, +2.8 GB VRAM,
+ > PCIe-only inter-die); dual-die row split not testable (b12973 CUDA
+  > backend has no split-buffer support) and is future work. The compat-k80
+  > series is now **1000–1019**. Full report:
+  > `docs/k80-hpc-optimizations-2026-12-20.md`.
+  >
+  > **Second round (E6–E10) / 1020 follow-up (2026-12-20).** The campaign's
+  > second round closed the Q2_0 decode gap further: **1020 (K80 Q2_0 MMVQ
+  > aligned decode layout)** adds a persistent aligned shadow-weight cache —
+  > one-time repack into an aligned SoA (4 aligned u32 qwords + a separate
+  > half scale per block, same 18 B/block), one aligned u32 qword load + one
+  > aligned half scale load per block — on top of 1019's compact VMAD kernel
+  > (kept as fallback). Measured: full interleaved A/B decode **+13.18%**
+  > (18.51 → 20.95 t/s, pairs +13.19/+13.29/+13.18%, no spread overlap),
+  > prefill neutral (+0.11%), wall −1.21%, output identical (8/8), launch
+  > 136,420 unchanged, VRAM 4298 → 6424 MiB; **final E2E (Go +
+  > 1017/1018/1019/1020) 102.75 / 20.82 t/s / 72.87 s** vs the stock
+  > baseline 88.50 / 14.28 / 86.39 → **+16.10% prefill / +45.80% decode /
+  > −15.65% wall**; test-backend-ops Q2_0 160/160, sm_37 + sm_80 compile
+  > green, clean chain 001 + 1000..1020, SASS Q2_0 functions identical to
+  > the tested payload. Round-2 negatives: GQA F32 batch-merge (E7, +1.83%
+  > within run noise — candidate, not integrated) and FA-on + q8_0 KV (E9,
+  > decode −13.5% at 8k — long-context candidate); FA-on itself (E8) is
+  > neutral-to-positive (−850 MiB VRAM) but the Go FA-off safety pin stays
+  > (a model-aware gate is needed before any enablement). The compat-k80
+  > series is now **1000–1020**. Full report:
+  > `docs/k80-hpc-optimizations-2026-12-20.md` (round-2 section).
 
 ---
 

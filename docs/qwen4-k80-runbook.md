@@ -1,11 +1,16 @@
 # Running qwen4:35b-a3b-q4_K_M (and qwen2.5) on the 2× Tesla K80
 
 Measured 2026-12-05 on the `v0.40.21` sync line (image
-`ollama37:sync-v0.40.21-cd1b73b`, version `2.4.0-sync`, llama.cpp `b12973`).
-Companion docs: [`upstream-sync-delta-v0.40.21.md`](upstream-sync-delta-v0.40.21.md)
-(sync analysis, incl. the A1/A2 findings) and
-[`../llama/compat-k80/README.md`](../llama/compat-k80/README.md) (engine patches,
-b12973 re-audit).
+`ollama37:sync-v0.40.21-cd1b73b`, version `2.4.0-sync`, llama.cpp `b12973`),
+and re-measured on 2026-12-20 on the **v0.40.21-HPC build** (`main@52431932e`
++ Go `keplerDenseBatch` + K80 patches 1017–1020) — see
+[2026-12-20 re-measurement — v0.40.21-HPC build](#2026-12-20-re-measurement-v04021-hpc-build)
+near the end. The Dec-5 sections below are kept as historical. Companion docs:
+[`upstream-sync-delta-v0.40.21.md`](upstream-sync-delta-v0.40.21.md) (sync
+analysis, incl. the A1/A2 findings), [`../llama/compat-k80/README.md`](../llama/compat-k80/README.md)
+(engine patches, b12973 re-audit) and the
+[README `Benchmarks` section](../README.md#benchmarks) (centralized
+old-vs-new comparison).
 
 ## Hardware / why the numbers look the way they do
 
@@ -117,6 +122,70 @@ docker run -d --name ollama37-test --runtime=nvidia --gpus all \
 - Per `porting-k80.md` §2 this is the documented trade-off, not a silent
   degradation: vision works at ~9 s/image CPU encode; the GPU encode path is a hard
   OOM on this VRAM layout.
+
+## 2026-12-20 re-measurement — v0.40.21-HPC build
+
+Re-measured on 2026-12-20 on the new build `main@52431932e` + Go
+`keplerDenseBatch` + K80 patches 1017–1020 (build root
+`/home/mcarrere/bench-k80/hpc-k80-20261219/e2e-align`). Same protocol as the
+Dec-5 run: fresh `ollama serve` per run (`keep_alive 0s`),
+`OLLAMA_CONTEXT_LENGTH=32000`, KV f16, `NUM_PARALLEL=1`, 2× K80 both visible,
+149 W caps, 60 s thermal guard at >70 °C (never triggered; max 60 °C). Central
+old-vs-new comparison:
+[README → Benchmarks → v0.40.21 line on 2× K80](../README.md#v04021-line-on-2-k80-qwen25qwen4).
+
+### qwen4:35b-a3b-q4_K_M — decode (64-token generations, 3 runs per variant, interleaved)
+
+| Metric | 32k default (env ctx) | 8k ctx (override) | Dec-5 reference | Δ vs Dec-5 |
+|---|---|---|---|---|
+| Decode (median, min–max) | **13.975** (13.666–14.074) tok/s | **14.889** (14.739–14.921) tok/s | 5.43 (4.96–5.84) / 5.83 (5.61–6.12) tok/s | **+158 %** / **+155 %** |
+| Load (median, min–max) | 27.28 (26.84–29.03) s | 30.73 (30.69–32.63) s | 10.7 warm / 21 cold | inflated — mmproj OOM retry (caveat 2) |
+| Peak VRAM (die0 / die1) | 10830 / 11076 MiB | 10790 / 11151 MiB | — | ~21.4–21.9 GiB total |
+
+### qwen4 — prefill (~15.3k-token needle, 2 runs)
+
+| Metric | New build | Dec-5 reference | Δ |
+|---|---|---|---|
+| Prefill (median, min–max) | **76.605** (76.43–76.78) tok/s | 42.8 (42.6–42.9) tok/s | **+78.9 %** |
+| Prompt tokens | 15,194 | 15,279 | −0.56 % (regenerated needle, caveat 1) |
+| Load (s) | 27.71–27.96 | 10.7 warm / 21 cold | inflated — mmproj OOM retry (caveat 2) |
+
+### Placement (new build, 42/42 layers across 2×K80)
+
+| Config | GPU model buffers | Notes |
+|---|---|---|
+| 32k default | **13.58 GB** — CUDA0 4729 + KV 31 + compute 1141 MiB; CUDA1 8856 + KV 125 + compute 1145 MiB | peak 10.8 / 11.1 GiB per die (~21.4 GiB total) |
+| 8k override | **15.95 GB** — CUDA0 5718 + KV 12 + compute 329 MiB; CUDA1 10237 + KV 28 + compute 331 MiB | peak 10.8 / 11.2 GiB per die (~21.9 GiB total); the smaller fit keeps more experts on GPU and decodes ~7 % faster |
+
+The Dec-5 runbook placement was 8.4 GiB GPU at 32k / 11.6 GiB at 8k — the new
+consolidated Go/fit placement puts substantially more MoE experts on GPU. This
+whole-build placement change (plus K80 patches 1008–1016) explains much of the
+qwen4 gain; **1017/1019/1020 are Q2_0-only and do not affect qwen4**.
+
+### Caveats (2026-12-20 run)
+
+1. **Regenerated needle.** The needle file is the Dec-5 recipe (69,216 chars,
+   same sha) but re-tokenizes to 15,194 prompt tokens vs the old 15,279
+   (−0.56 %; the exact old corpus was lost). Prefill is prompt-length-normalized,
+   so the comparison is valid within that delta.
+2. **mmproj GPU-buffer OOM → automatic CPU retry (every run).** Each run's
+   first `llama-server` startup aborted (core dump) on the ~861 MiB projector
+   buffer `cudaMalloc` OOM on CUDA0 — the dies are ~full after model+KV+compute
+   placement. Ollama retried with the CPU projector and all requests completed
+   HTTP 200. The crash/retry cycle inflates the 27–33 s load numbers — they are
+   not a prefill-compute number.
+3. **Thinking-budget EMPTY artifact.** 2 of the 6 decode runs (32k-r2, 8k-r3)
+   came back EMPTY: the 64-token budget was fully consumed by the thinking
+   channel (298 / 282 thinking chars, 0 response chars). Same prompt/budget as
+   Dec-5 — a protocol artifact, not a failure (`done_reason=length`, no error).
+   Swap usage 2.2 → 3.5 GiB during the decode runs.
+4. **qwen2.5:0.5b smoke (new):** response exactly `K80-OK-2026`, 43 prompt /
+   11 gen tokens, decode **84.56 tok/s** (Dec-5 ~71, +19 %), prefill 86.78
+   tok/s (Dec-5 ~150 — single 43-token prompt, in-request warm-up effect; old
+   value approximate), load 3.085 s (Dec-5 2.4 s), 1951 MiB on die 0, 25/25
+   layers on CUDA0, `n_ctx 32000`, `n_batch 512`.
+5. **Vision** CPU encode 8.7–9.4 s/image: unchanged from the Dec-5 runbook
+   (not re-run).
 
 ## Known limitations (this line)
 
