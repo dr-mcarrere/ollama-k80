@@ -1,6 +1,6 @@
 # K80 Phase 2A findings — perf kernels 1008-1013 on the b12973 pin
 
-Generated 2026-12-06 on branch `compat-k80-perf-kernels` (cut from
+Generated 2026-12-06 on branch `archive/compat-k80-perf-kernels` (formerly `compat-k80-perf-kernels`) (cut from
 `sync/upstream-v0.40.21` tip `1e4eed291`). Record of Phase 2A of the K80
 continuation plan: the six deferred K80 perf kernels ported from the fork's
 main tree onto the b12973 pin as compat-k80 patches, with gates, the two
@@ -208,7 +208,7 @@ libstdc++ lacks `std::filesystem` → link with
 
 ## 6. Artifacts
 
-- Branch `compat-k80-perf-kernels` (local only, no push) with the six
+- Branch `archive/compat-k80-perf-kernels` (formerly `compat-k80-perf-kernels`; archived on the fork) with the six
   patch commits + README + this doc.
 - Images: `ollama37:sync-v0.40.21-k80a-10081009` (1008-1009) and
   `ollama37:sync-v0.40.21-k80b-10081013` (1008-1013), both version

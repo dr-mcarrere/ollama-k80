@@ -1,7 +1,7 @@
 # Tesla K80 Optimization Audit — Cross-Fork Review, Gap Analysis, and Roadmap
 
 **Date:** 2026-12-18
-**Baseline:** `ollama37` @ `sync/upstream-v0.40.21-k80` (`07e0f073`), llama.cpp `b12973`, CUDA 11.4.3, GCC 10.5, driver 470.256.02
+**Baseline:** `ollama37` @ `release/v0.40.21-k80.1014` (`07e0f073`), llama.cpp `b12973`, CUDA 11.4.3, GCC 10.5, driver 470.256.02
 **Scope:** `ollama37`, `llama-cpp-kepler-k80-nc-dequantize`, `ollama-legacy-gpu`, `llamacpp-kepler`, `llama-k80`, `Pantheon`
 **Status:** research-only audit. No source file was modified except this report.
 
@@ -95,7 +95,7 @@
 
 | Repository | Role in this audit | State observed |
 |---|---|---|
-| `ollama37` | Reference K80 fork; current implementation | branch `sync/upstream-v0.40.21-k80` @ `07e0f073`; patches 1000–1014 |
+| `ollama37` | Reference K80 fork; current implementation | branch `release/v0.40.21-k80.1014` @ `07e0f073`; patches 1000–1014 |
 | `llama-cpp-kepler-k80-nc-dequantize` | K-quant non-contiguous dequant patch set | 2 patches + README; single `main` clone |
 | `ollama-legacy-gpu` | Docker-based Ollama fork with large measured patch set | `main` + release/feature branches; no K80 performance data |
 | `llamacpp-kepler` | llama.cpp Kepler enablement fork | `master` @ `b36798957`, llama.cpp ~b8997; 2 code changes |
@@ -142,7 +142,7 @@ This is why the fork's kernel strategy is correct: **bit-twiddle quants to FP32,
 
 ### 3.1 Branch and build
 
-- Branch: `sync/upstream-v0.40.21-k80`, tip `07e0f0735675b902b50d57c5956cf62bea9e4bc6` (`perf(k80): restore VMAD fallback for quantized decode`, 2026-12-13).
+- Branch: `release/v0.40.21-k80.1014`, tip `07e0f0735675b902b50d57c5956cf62bea9e4bc6` (`perf(k80): restore VMAD fallback for quantized decode`, 2026-12-13).
 - Engine: llama.cpp `b12973` (commit `59b716523`), fetched by CMake `FetchContent`; patch chain applied by `cmake/apply-git-patches.cmake` in numeric order after upstream `llama/compat/001`.
 - Toolchain: CUDA 11.4.3, GCC 10.5, CMake 4, Go 1.26.11, `GGML_CUDA_NCCL=OFF`.
 - CUDA arch list: `37-real;50-real;52-real;60-real;61-real;70-real;75-real;80-real;86-real` — native CUBIN for the 470-driver datacenter range, no PTX JIT. 158 sm_37 CUBINs in the shipped `libggml-cuda.so` [E].

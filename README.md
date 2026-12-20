@@ -184,14 +184,16 @@ upstream Ollama tag and `<series>` is the highest K80 compat patch applied
 build's commit/image. Legacy image names are preserved and mapped below; dates
 are build dates, not part of the version. Legacy labels from earlier docs
 ("Phase 1 candidate", "v0.40.21-HPC", "Dec-5 build") map to these IDs.
+The branch taxonomy and all release snapshots (including the intermediate
+`1016`/`1018` builds) are in [`docs/branching.md`](docs/branching.md).
 
-| Version | Build ID / legacy image | Engine / patch series | Used in |
-|---|---|---|---|
-| `v0.40.16-k80.1006` (control) | `ollama37:sync-v0.40.16-0e9a897b` (`0e9a897b…`) | v0.40.16 / llama.cpp b12177 + 1000–1006 | historical Ornith control; previous-line reference |
-| `v0.40.21-k80.1007` (2026-12-05) | `ollama37:sync-v0.40.21-cd1b73b` (`cd1b73b…`) | v0.40.21 / llama.cpp b12973 + 1000–1007 | 2×K80 qwen line, old column |
-| `v0.40.21-k80.1014` (2026-12-13) | `ollama37:phase0-vmad1014-20261213T102745Z` (source `07e0f073…`; legacy image name) | v0.40.21 / llama.cpp b12973 + 1000–1014 | Track A old column; capability matrix |
-| **`v0.40.21-k80.1020`** (2026-12-20) | build root `/home/mcarrere/bench-k80/hpc-k80-20261219/e2e-align` (`main@52431932e` + Go `keplerDenseBatch`) | v0.40.21 / llama.cpp b12973 + 1000–1020 | Track A new column; 2×K80 qwen line new; HPC 8k E2E |
-| `main@f63c465` (2.3.0, external) | `ollama37:main-f63c465` | upstream-reference line, version 2.3.0 | historical Ornith row |
+| Version | Branch | Build ID / legacy image | Engine / patch series | Used in |
+|---|---|---|---|---|
+| `v0.40.16-k80.1006` (control) | `release/v0.40.16-k80.1006` | `ollama37:sync-v0.40.16-0e9a897b` (`0e9a897b…`) | v0.40.16 / llama.cpp b12177 + 1000–1006 | historical Ornith control; previous-line reference |
+| `v0.40.21-k80.1007` (2026-12-05) | `release/v0.40.21-k80.1007` | `ollama37:sync-v0.40.21-cd1b73b` (`cd1b73b…`) | v0.40.21 / llama.cpp b12973 + 1000–1007 | 2×K80 qwen line, old column |
+| `v0.40.21-k80.1014` (2026-12-13) | `release/v0.40.21-k80.1014` | `ollama37:phase0-vmad1014-20261213T102745Z` (source `07e0f073…`; legacy image name) | v0.40.21 / llama.cpp b12973 + 1000–1014 | Track A old column; capability matrix |
+| **`v0.40.21-k80.1020`** (2026-12-20) | `release/v0.40.21-k80.1020` | build root `/home/mcarrere/bench-k80/hpc-k80-20261219/e2e-align` (`main@52431932e` + Go `keplerDenseBatch`) | v0.40.21 / llama.cpp b12973 + 1000–1020 | Track A new column; 2×K80 qwen line new; HPC 8k E2E |
+| `main@f63c465` (2.3.0, external) | — | `ollama37:main-f63c465` | upstream-reference line, version 2.3.0 | historical Ornith row |
 
 ### Same-protocol comparison — Track A (4k, 210-char prompt, one K80 die, 128 tokens)
 
@@ -529,6 +531,8 @@ in [docker/README.md](docker/README.md#troubleshooting).
 
 - **[docker/README.md](docker/README.md)** — full build system: architecture, build
   commands, configuration, and troubleshooting.
+- **[docs/branching.md](docs/branching.md)** — branch taxonomy, release snapshots and
+  the canonical version-to-branch mapping.
 - **[docs/upstream-sync.md](docs/upstream-sync.md)** — how the fork is kept in sync
   with upstream Ollama tags, and the `llama/compat-k80/` patch workflow.
 - **[CLAUDE.md](CLAUDE.md)** — development process and contribution workflow.
