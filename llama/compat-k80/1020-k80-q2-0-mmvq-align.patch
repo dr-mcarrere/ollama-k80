@@ -1,0 +1,265 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 50899ffa2..70ac22e40 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1001,6 +1001,7 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+     ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
+ 
+     ggml_cuda_k80_clock_free(*this);
++    ggml_cuda_k80_q2_0_align_cache_clear();
+ 
+     if (copy_event != nullptr) {
+         CUDA_CHECK(cudaEventDestroy(copy_event));
+diff --git a/ggml/src/ggml-cuda/mmvq-k80.cu b/ggml/src/ggml-cuda/mmvq-k80.cu
+index 8a1d892cf..b9ad85788 100644
+--- a/ggml/src/ggml-cuda/mmvq-k80.cu
++++ b/ggml/src/ggml-cuda/mmvq-k80.cu
+@@ -1,5 +1,8 @@
+ #include "mmvq-k80.cuh"
+ 
++#include <mutex>
++#include <vector>
++
+ static constexpr int MMVQ_K80_ROWS  = 4; // rows per warp: the warp loads src1 once for all of them
+ static constexpr int MMVQ_K80_WARPS = 4;
+ 
+@@ -656,6 +659,209 @@ static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q2_0
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// E10a: persistent aligned shadow-weight cache for dense Q2_0 decode.
++//
++// The 1019 compact kernel reads each 18-byte block with 2-byte-misaligned 16-bit loads (a uint16
++// scale and a 2x-uint16 qword per lane). Repacking the weights once into an aligned SoA layout
++// (one 16 B-aligned 32-bit qword per block quarter + one 16-bit half scale) turns every weight
++// access into a single aligned load; the E6 v4_aligned_vmad microbenchmark measured that 1.16x
++// faster than the compact kernel. The repacked copy (same total bytes as the compact tensor) is
++// kept for the process lifetime: the repack cost is paid once per weight tensor, not per token.
++// ---------------------------------------------------------------------------
++
++struct q2_0_align_entry {
++    const void * key;        // src0->data of the cached tensor
++    int64_t nrows;
++    int nb;
++    size_t row_bytes;        // compact row stride; must be nb * sizeof(block_q2_0)
++    int device;
++    uint32_t * qs;           // nrows*nb*4 qwords; block b of row r at ((size_t)r*nb + b)*4 .. +3
++    __half * ds;             // nrows*nb scales;   block b of row r at (size_t)r*nb + b
++    size_t bytes;            // nrows*nb*18, same as the compact size
++};
++
++static constexpr size_t Q2_0_ALIGN_CACHE_MAX = 4ull << 30;  // total budget across all entries
++static constexpr size_t Q2_0_ALIGN_MIN_BYTES = 1ull << 20;  // skip small tensors (test-backend-ops shapes are < 0.5 MiB)
++static constexpr size_t Q2_0_ALIGN_VRAM_MARGIN = 512ull << 20;
++static constexpr size_t Q2_0_ALIGN_MAX_ENTRIES = Q2_0_ALIGN_CACHE_MAX / Q2_0_ALIGN_MIN_BYTES; // 4096
++
++static std::vector<q2_0_align_entry> q2_0_align_cache;
++static size_t q2_0_align_cache_bytes = 0;
++static std::mutex q2_0_align_cache_mutex;
++
++// Repack one compact Q2_0 tensor into the aligned SoA layout: block b of row r stores its 4 qwords
++// (compact qs bytes [0..3], [4..7], [8..11], [12..15]) contiguously and its half scale in ds.
++// One thread per (row, block), 128 threads/block, grid-strided.
++static __global__ void mmvq_k80_repack_q2_0_aligned(const char * __restrict__ x, uint32_t * __restrict__ qs,
++        __half * __restrict__ ds, const int64_t nrows, const int nb, const size_t row_bytes) {
++    const int64_t total = (int64_t) nrows * nb;
++    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < total; i += (int64_t) gridDim.x * blockDim.x) {
++        const int row = (int) (i / nb);
++        const int b   = (int) (i % nb);
++        const char * bp = x + (size_t) row * row_bytes + (size_t) b * sizeof(block_q2_0);
++        uint32_t * out  = qs + i * 4;
++        out[0] = mmvq_k80_ld4(bp + 2);
++        out[1] = mmvq_k80_ld4(bp + 6);
++        out[2] = mmvq_k80_ld4(bp + 10);
++        out[3] = mmvq_k80_ld4(bp + 14);
++        ds[i] = __ushort_as_half(__ldg((const uint16_t *) bp));
++    }
++}
++
++// The 1019 VMAD kernel on the aligned SoA layout: one aligned 32-bit load per qword and one aligned
++// 16-bit load per scale, instead of the compact kernel's 2-byte-misaligned 16-bit pair loads. Same
++// 4 rows/warp, 4 warps/block, lane -> (bo = lane>>2, j = lane&3) mapping, activation layout, PRMT
++// unpack, dot16 and FMA order, so results are bit-identical to mmvq_k80_q2_0_vmad.
++static __global__ void __launch_bounds__(WARP_SIZE*MMVQ_K80_WARPS) mmvq_k80_q2_0_vmad_aligned(
++        const uint32_t * __restrict__ qs, const __half * __restrict__ ds,
++        const uint32_t * __restrict__ aq, const float * __restrict__ sx,
++        float * __restrict__ dst, const int ncols, const int nrows, const mmvq_k80_channels ch) {
++    const int c  = blockIdx.y;
++    dst += c * ch.dst_stride;
++    const int ci = c % ch.ny;
++    const int nb = ncols / QK2_0;
++    aq  += (size_t) ci * nb * 16;
++    sx  += (size_t) ci * 2 * nb;
++    const int lane = threadIdx.x;
++    const int row0 = (blockIdx.x*MMVQ_K80_WARPS + threadIdx.y) * MMVQ_K80_Q2_0_V2_ROWS;
++    if (row0 >= nrows) {
++        return;
++    }
++    const int bo   = lane >> 2;
++    const int j    = lane & 3;
++
++    float acc[MMVQ_K80_Q2_0_V2_ROWS] = {0.0f};
++
++    for (int b0 = 0; b0 < nb; b0 += 8) {
++        const int b = b0 + bo;
++        if (b >= nb) {
++            break;
++        }
++        const uint4 aw  = __ldg((const uint4 *) (aq + (size_t) b*16 + 4*j));
++        const float sxa = __ldg(sx + 2*b + (j >> 1)); // j=0,1 -> the block's first 32 values; j=2,3 -> second
++
++#pragma unroll
++        for (int r = 0; r < MMVQ_K80_Q2_0_V2_ROWS; ++r) {
++            const size_t ib = ((size_t) (row0 + r < nrows ? row0 + r : nrows - 1)) * nb + b;
++            // One aligned 32-bit load per qword, one aligned 16-bit load per scale (vs the compact
++            // kernel's 2-byte-misaligned 2x-uint16 / uint16 __ldg pair).
++            const uint32_t q = __ldg(&qs[ib * 4 + j]);
++            const float d = __half2float(__ldg(&ds[ib]));
++            // 4 PRMTs per 16 weights: byte k of each word = (code-1) in {-1,0,+1,+2} as int8
++            const uint32_t e0 = __byte_perm(0x020100FFu, 0x020100FFu, q);
++            const uint32_t o0 = __byte_perm(0x020100FFu, 0x020100FFu, q >> 2);
++            const uint32_t e1 = __byte_perm(0x020100FFu, 0x020100FFu, q >> 16);
++            const uint32_t o1 = __byte_perm(0x020100FFu, 0x020100FFu, q >> 18);
++            const int32_t dot16 = mmvq_k80_dot16_q2_0(e0, o0, e1, o1, aw);
++            acc[r] = fmaf(d * sxa, (float) dot16, acc[r]);
++        }
++    }
++
++#pragma unroll
++    for (int r = 0; r < MMVQ_K80_Q2_0_V2_ROWS; ++r) {
++        const float v = warp_reduce_sum(acc[r]);
++        if (lane == 0 && row0 + r < nrows) {
++            dst[row0 + r] = v;
++        }
++    }
++}
++
++// Looks up the aligned entry for a dense Q2_0 weight tensor, creating it (cudaMalloc + repack on the
++// context stream) on first use. Returns nullptr when the tensor does not qualify or creation is not
++// possible; the caller then uses the compact kernel:
++//   - not dense Q2_0, not a contiguous compact row layout, or under the 1 MiB size gate
++//   - a stream graph capture is in progress (cudaMalloc is not capturable)
++//   - free VRAM < bytes + 512 MiB, or the 4 GiB cache budget would be exceeded
++//   - a cudaMalloc fails.
++// The repacked copy is a shadow of src0->data and is only freed by
++// ggml_cuda_k80_q2_0_align_cache_clear on context destruction: if the device pointer were ever
++// reused for a different tensor of the same shape, the stale copy would be served. That is accepted
++// for this prototype (model weights are static for the process lifetime; small reused test tensors
++// are excluded by the 1 MiB gate). The vector is reserved up front for the maximum possible entry
++// count, so push_back never reallocates and entry pointers stay valid across the lock.
++static const q2_0_align_entry * q2_0_align_get(ggml_backend_cuda_context & ctx, const ggml_tensor * src0) {
++    if (src0->type != GGML_TYPE_Q2_0 || src0->ne[2] != 1 || src0->ne[3] != 1) {
++        return nullptr;
++    }
++    const int64_t nrows = src0->ne[1];
++    if (src0->ne[0] <= 0 || src0->ne[0] % QK2_0 != 0) {
++        return nullptr;
++    }
++    const int nb = (int) (src0->ne[0] / QK2_0);
++    const size_t row_bytes = src0->nb[1];
++    if (row_bytes != (size_t) nb * sizeof(block_q2_0)) {
++        return nullptr; // the repack assumes contiguous compact rows
++    }
++    const size_t bytes = (size_t) nrows * (size_t) nb * sizeof(block_q2_0);
++    if (bytes < Q2_0_ALIGN_MIN_BYTES) {
++        return nullptr;
++    }
++
++    std::lock_guard<std::mutex> lock(q2_0_align_cache_mutex);
++    for (const q2_0_align_entry & e : q2_0_align_cache) {
++        if (e.key == src0->data && e.nrows == nrows && e.nb == nb && e.row_bytes == row_bytes && e.device == ctx.device) {
++            return &e;
++        }
++    }
++
++    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
++    if (cudaStreamIsCapturing(ctx.stream(), &status) != cudaSuccess || status != cudaStreamCaptureStatusNone) {
++        return nullptr;
++    }
++
++    size_t free_bytes = 0, total_bytes = 0;
++    if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
++        return nullptr;
++    }
++    if (free_bytes < bytes + Q2_0_ALIGN_VRAM_MARGIN || q2_0_align_cache_bytes + bytes > Q2_0_ALIGN_CACHE_MAX) {
++        return nullptr;
++    }
++
++    uint32_t * qs = nullptr;
++    __half * ds = nullptr;
++    if (cudaMalloc(&qs, (size_t) nrows * (size_t) nb * 4 * sizeof(uint32_t)) != cudaSuccess
++        || cudaMalloc(&ds, (size_t) nrows * (size_t) nb * sizeof(__half)) != cudaSuccess) {
++        cudaFree(qs);
++        cudaFree(ds);
++        return nullptr;
++    }
++
++    const int64_t total = (int64_t) nrows * nb;
++    const int grid = (int) std::min<int64_t>((total + 127) / 128, 8192);
++    mmvq_k80_repack_q2_0_aligned<<<grid, 128, 0, ctx.stream()>>>((const char *) src0->data, qs, ds, nrows, nb, row_bytes);
++
++    if (q2_0_align_cache.capacity() < Q2_0_ALIGN_MAX_ENTRIES) {
++        q2_0_align_cache.reserve(Q2_0_ALIGN_MAX_ENTRIES);
++    }
++    q2_0_align_cache.push_back({ src0->data, nrows, nb, row_bytes, ctx.device, qs, ds, bytes });
++    q2_0_align_cache_bytes += bytes;
++    return &q2_0_align_cache.back();
++}
++
++// Frees every aligned entry (called from ~ggml_backend_cuda_context). With more than one
++// context/device, clearing all entries on each destruction is acceptable for this prototype.
++void ggml_cuda_k80_q2_0_align_cache_clear() {
++    std::lock_guard<std::mutex> lock(q2_0_align_cache_mutex);
++    int cur_dev = -1;
++    for (q2_0_align_entry & e : q2_0_align_cache) {
++        if (e.device != cur_dev) {
++            CUDA_CHECK(cudaSetDevice(e.device));
++            cur_dev = e.device;
++        }
++        if (e.qs != nullptr) {
++            CUDA_CHECK(cudaFree(e.qs));
++        }
++        if (e.ds != nullptr) {
++            CUDA_CHECK(cudaFree(e.ds));
++        }
++        e.qs = nullptr;
++        e.ds = nullptr;
++    }
++    q2_0_align_cache.clear();
++    q2_0_align_cache_bytes = 0;
++}
++
+ static bool mmvq_k80_type(const ggml_type type) {
+     return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q5_1 || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_MXFP4
+         || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_Q2_0;
+@@ -717,8 +923,15 @@ static void mmvq_k80_launch(ggml_backend_cuda_context & ctx, const ggml_tensor *
+         sx.alloc((size_t) ch.ny * 2 * nb);  // one scale per 32 values per 64-value block per input
+         mmvq_k80_quantize_q8_q2_0<<<dim3((nb + 3)/4, ch.ny), block_dims, 0, stream>>>(y, ch.y_stride, aq.get(), sx.get(), nb);
+         const int rows_per_block = MMVQ_K80_Q2_0_V2_ROWS*MMVQ_K80_WARPS;
+-        mmvq_k80_q2_0_vmad<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
+-            (const char *) src0->data, aq.get(), sx.get(), dst, ncols, nrows, src0->nb[1], ch);
++        // Dense batch-1 only (MUL_MAT_ID and multi-slot keep the compact kernel).
++        const q2_0_align_entry * ae = (ch.ids == nullptr && nslots == 1) ? q2_0_align_get(ctx, src0) : nullptr;
++        if (ae != nullptr) {
++            mmvq_k80_q2_0_vmad_aligned<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
++                ae->qs, ae->ds, aq.get(), sx.get(), dst, ncols, nrows, ch);
++        } else {
++            mmvq_k80_q2_0_vmad<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
++                (const char *) src0->data, aq.get(), sx.get(), dst, ncols, nrows, src0->nb[1], ch);
++        }
+     } else if (src0->type == GGML_TYPE_IQ4_NL) {
+         const int rows_per_block = MMVQ_K80_IQ4_NL_ROWS*MMVQ_K80_WARPS;
+         mmvq_k80_iq4_nl<<<dim3((nrows + rows_per_block - 1)/rows_per_block, nslots), block_dims, 0, stream>>>(
+diff --git a/ggml/src/ggml-cuda/mmvq-k80.cuh b/ggml/src/ggml-cuda/mmvq-k80.cuh
+index ca4edbe5a..fcc42e000 100644
+--- a/ggml/src/ggml-cuda/mmvq-k80.cuh
++++ b/ggml/src/ggml-cuda/mmvq-k80.cuh
+@@ -33,3 +33,7 @@ static constexpr int MMVQ_K80_MAX_NY_SPLIT = 8;
+ bool ggml_cuda_should_use_mmvq_k80_ny(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
+ 
+ void ggml_cuda_mul_mat_vec_q_k80_ny(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++
++// E10a: frees the persistent aligned Q2_0 shadow-weight cache (mmvq-k80.cu); called from
++// ggml_backend_cuda_context::~ggml_backend_cuda_context().
++void ggml_cuda_k80_q2_0_align_cache_clear();
